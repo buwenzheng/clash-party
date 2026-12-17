@@ -6,6 +6,7 @@ import i18next from 'i18next'
 import { initI18n } from '../shared/i18n'
 import { registerIpcMainHandlers } from './utils/ipc'
 import { getAppConfig, patchAppConfig, subscribeAppConfig } from './config'
+import { syncMcpServer } from './mcp'
 import {
   beginCoreInitialization,
   completeCoreInitialization,
@@ -18,7 +19,13 @@ import {
   initCoreWatcher
 } from './core/manager'
 import { createTray } from './resolve/tray'
-import { init, initBasic, safeShowErrorBox, startSubStoreServices } from './utils/init'
+import {
+  init,
+  initBasic,
+  safeShowErrorBox,
+  showErrorBoxAsync,
+  startSubStoreServices
+} from './utils/init'
 import { initShortcut } from './resolve/shortcut'
 import { initProfileUpdater } from './core/profileUpdater'
 import { initGameAccel } from './game'
@@ -37,6 +44,7 @@ import {
 import { findDeepLink, handleDeepLink } from './deeplink'
 import { findPluginFile, readPluginFile } from './resolve/plugin/file'
 import {
+  applyHardwareAccelerationConfig,
   fixUserDataPermissions,
   setupPlatformSpecifics,
   setupAppLifecycle,
@@ -89,9 +97,14 @@ async function ensureSupportedWindowsPowerShell(): Promise<boolean> {
 }
 
 configureAppPaths()
-subscribeAppConfig((config) => setTrafficUsageEnabled(config.enableTrafficLogger === true))
 
 const mainLogger = createLogger('Main')
+subscribeAppConfig((config) => {
+  setTrafficUsageEnabled(config.enableTrafficLogger === true)
+  void syncMcpServer(config).catch((error) => {
+    mainLogger.warn('Failed to sync MCP server', error)
+  })
+})
 
 export { mainWindow, showMainWindow, triggerMainWindow, closeMainWindow }
 
@@ -111,19 +124,11 @@ initApp().catch((e) => {
 
 setupPlatformSpecifics()
 
-async function initHardwareAcceleration(): Promise<void> {
-  try {
-    await initBasic()
-    const { disableHardwareAcceleration = false } = await getAppConfig()
-    if (disableHardwareAcceleration) {
-      app.disableHardwareAcceleration()
-    }
-  } catch (e) {
-    mainLogger.warn('Failed to read hardware acceleration config', e)
-  }
+try {
+  applyHardwareAccelerationConfig()
+} catch (e) {
+  mainLogger.warn('Failed to read hardware acceleration config', e)
 }
-
-initHardwareAcceleration()
 setupAppLifecycle()
 
 type LaunchTarget = { type: 'deep-link' | 'plugin-file'; value: string }
@@ -162,10 +167,10 @@ function queueLaunchTarget(target: LaunchTarget): void {
         await rendererReady
         window.webContents.send('openPluginFile', payload)
       } catch (e) {
-        safeShowErrorBox('plugins.previewFailed', `${e}`)
+        showErrorBoxAsync('plugins.previewFailed', `${e}`)
       }
     })
-    .catch((e) => safeShowErrorBox('common.error.default', `${e}`))
+    .catch((e) => showErrorBoxAsync('common.error.default', `${e}`))
 }
 
 interface RendererFirstContentWaiter {
@@ -366,7 +371,7 @@ app
         }
         coreStarted = true
       } catch (e) {
-        safeShowErrorBox('mihomo.error.coreStartFailed', `${e}`)
+        showErrorBoxAsync('mihomo.error.coreStartFailed', `${e}`)
       } finally {
         // 安全检查通过后，即使自动启动失败，也允许用户手动重试。
         completeCoreInitialization(true)
@@ -438,6 +443,6 @@ app
   })
   .catch((error) => {
     mainLogger.error('Application startup failed', error)
-    safeShowErrorBox('common.error.initFailed', `${error}`)
+    showErrorBoxAsync('common.error.initFailed', `${error}`)
     app.quit()
   })

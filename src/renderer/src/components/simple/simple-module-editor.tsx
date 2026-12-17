@@ -1,7 +1,7 @@
 import { Button, Card, CardBody, Chip, Textarea } from '@heroui/react'
 import BasePage from '@renderer/components/base/base-page'
 import { getSimpleConfig, publishSimpleConfig, saveSimpleDraft } from '@renderer/utils/ipc'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { SimpleModule, SimpleState } from '../../../../shared/simple-config'
 import { SIMPLE_MODULES } from '../../../../shared/simple-config'
 /* eslint-disable react/prop-types */
@@ -14,11 +14,20 @@ export const SimpleModuleEditor: React.FC<{ module: SimpleModule; title?: string
   const [value, setValue] = useState('')
   const [errors, setErrors] = useState<string[]>([])
   const [saving, setSaving] = useState(false)
+  const loadedValue = useRef('')
   useEffect(() => {
-    getSimpleConfig().then((next) => {
-      setState(next)
-      setValue(next.draft.modules[module] || '')
-    })
+    const load = (): void => {
+      getSimpleConfig().then((next) => {
+        const nextValue = next.draft.modules[module] || ''
+        setState(next)
+        setValue((current) =>
+          current === loadedValue.current || current === '' ? nextValue : current
+        )
+        loadedValue.current = nextValue
+      })
+    }
+    load()
+    return window.electron.ipcRenderer.on('simpleConfigUpdated', load)
   }, [module])
   const save = async (publish: boolean): Promise<void> => {
     if (!state) return

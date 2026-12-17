@@ -28,7 +28,7 @@ import {
 } from '../utils/dirs'
 import { uploadRuntimeConfigIfChanged } from '../resolve/gistApi'
 import { startMonitor } from '../resolve/trafficMonitor'
-import { ensureRuntimeFiles, safeShowErrorBox } from '../utils/init'
+import { ensureRuntimeFiles, showErrorBoxAsync } from '../utils/init'
 import { parseAgeSecretKeys } from '../utils/age'
 import i18next from '../../shared/i18n'
 import { managerLogger } from '../utils/logger'
@@ -105,6 +105,15 @@ let isRestarting = false
 let coreOperationPhase: 'initializing' | 'ready' | 'blocked' | 'shutting-down' = 'ready'
 let coreOperationTail: Promise<void> = Promise.resolve()
 let pendingRestart: Promise<void> | null = null
+let queuedRestart: QueuedRestart | null = null
+
+// 排队中的下一次重启：restartCore() 在已有重启进行时改用它，避免请求被静默丢弃
+interface QueuedRestart {
+  forceStop: boolean
+  promise: Promise<void>
+  resolve: () => void
+  reject: (reason?: unknown) => void
+}
 let cancelActiveStartup: ((reason: Error) => void) | null = null
 let automaticRestartController: AbortController | null = null
 let resumeReloadTimer: NodeJS.Timeout | null = null
@@ -379,7 +388,7 @@ export function initCoreWatcher(): void {
     try {
       await restartCore(true)
     } catch (e) {
-      safeShowErrorBox('mihomo.error.coreStartFailed', `${e}`)
+      showErrorBoxAsync('mihomo.error.coreStartFailed', `${e}`)
     }
   })
 
@@ -978,16 +987,57 @@ async function restartCoreOnce(forceStop: boolean): Promise<void> {
   await startAttempt.readiness
 }
 
+function createQueuedRestart(forceStop = false): QueuedRestart {
+  let resolve: () => void = () => {}
+  let reject: (reason?: unknown) => void = () => {}
+  const promise = new Promise<void>((res, rej) => {
+    resolve = res
+    reject = rej
+  })
+  return { forceStop, promise, resolve, reject }
+}
+
+// 当前一步结束后接力：有排队项就无缝启动下一次重启，否则清理状态
+function advanceRestartQueue(finished: Promise<void>): void {
+  if (pendingRestart !== finished) return
+
+  const next = queuedRestart
+  if (!next) {
+    isRestarting = false
+    pendingRestart = null
+    return
+  }
+
+  queuedRestart = null
+  // 两次重启之间保持 isRestarting，避免间隙里的 close 事件误触自动重启
+  runTrackedRestart(async () => {
+    ensureCoreOperationAllowed()
+    await restartCoreOnce(next.forceStop)
+  }, next)
+}
+
+function runTrackedRestart(
+  operation: () => Promise<void>,
+  deferred: QueuedRestart = createQueuedRestart()
+): Promise<void> {
+  isRestarting = true
+  pendingRestart = deferred.promise
+  operation().then(
+    () => {
+      advanceRestartQueue(deferred.promise)
+      deferred.resolve()
+    },
+    (error) => {
+      advanceRestartQueue(deferred.promise)
+      deferred.reject(error)
+    }
+  )
+  return deferred.promise
+}
+
 function trackCoreRestart(operation: () => Promise<void>): Promise<void> {
   if (pendingRestart) return pendingRestart
-
-  isRestarting = true
-  const restart = operation().finally(() => {
-    isRestarting = false
-    if (pendingRestart === restart) pendingRestart = null
-  })
-  pendingRestart = restart
-  return restart
+  return runTrackedRestart(operation)
 }
 
 async function restartCoreAfterUnexpectedExit(): Promise<void> {
@@ -1013,7 +1063,14 @@ async function restartCoreAfterUnexpectedExit(): Promise<void> {
 
 export function restartCore(forceStop = false): Promise<void> {
   ensureCoreOperationAllowed()
-  return trackCoreRestart(() => restartCoreOnce(forceStop))
+  if (!pendingRestart) return runTrackedRestart(() => restartCoreOnce(forceStop))
+  // 重启已在进行：并入排队项，等当前一步完成后按最新配置再重启一次
+  if (queuedRestart) {
+    queuedRestart.forceStop ||= forceStop
+    return queuedRestart.promise
+  }
+  queuedRestart = createQueuedRestart(forceStop)
+  return queuedRestart.promise
 }
 
 // 系统挂起会带走 TUN 网卡上的路由和 DNS 劫持规则：唤醒后内核进程还在、HTTP 代理端口
@@ -1058,7 +1115,7 @@ export async function keepCoreAlive(): Promise<boolean> {
     }
     return Boolean(child?.pid)
   } catch (e) {
-    safeShowErrorBox('mihomo.error.coreStartFailed', `${e}`)
+    showErrorBoxAsync('mihomo.error.coreStartFailed', `${e}`)
     return false
   }
 }

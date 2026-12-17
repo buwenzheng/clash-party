@@ -11,12 +11,13 @@ description: Clash Party 项目的 Electron UI 调试约定：dev 启动与 CDP 
 
 ## 工具优先级与已验证基线
 
-| 工具                       | 角色           | 使用建议                                                                                                                                                           |
-| -------------------------- | -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `playwright-electron`      | 阶段 B 主力    | `browser_snapshot` 取 ref；`browser_click`/`browser_fill_form`/`browser_select_option` 交互；`browser_console_messages` 查新增错误；`browser_take_screenshot` 截图 |
-| `chrome-devtools-electron` | 辅助           | `take_snapshot` 看完整 a11y 树；`get_css_styles` 查布局；`performance_*` 查卡顿；`list_network_requests` 看 HTTP 细节                                              |
-| `debug-electron`           | 备用           | v1 只有 8 个工具；截图/页面结构/eval 可用；`read_electron_logs` 在 Windows 上因 `ps` 缺失不可用                                                                    |
-| 现有 CDP 脚本              | 确定性后端验证 | `game-accel/scripts/cdp-*.mjs` 做 IPC 冒烟、模式切换和配置校验                                                                                                     |
+| 工具                       | 角色                   | 使用建议                                                                                                                                                           |
+| -------------------------- | ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `playwright-electron`      | 阶段 B 主力            | `browser_snapshot` 取 ref；`browser_click`/`browser_fill_form`/`browser_select_option` 交互；`browser_console_messages` 查新增错误；`browser_take_screenshot` 截图 |
+| `chrome-devtools-electron` | 辅助                   | `take_snapshot` 看完整 a11y 树；`get_css_styles` 查布局；`performance_*` 查卡顿；`list_network_requests` 看 HTTP 细节                                              |
+| `debug-electron`           | 备用                   | v1 只有 8 个工具；截图/页面结构/eval 可用；`read_electron_logs` 在 Windows 上因 `ps` 缺失不可用                                                                    |
+| `scripts/cdp-electron.mjs` | MCP 未接到 Electron 时 | 直连 Electron CDP：`status`/`invoke`/`hash`/`screenshot`/`eval`；先用 `/json/version` 确认 UA 含 `Electron/`                                                       |
+| 现有 CDP 脚本              | 确定性后端验证         | `game-accel/scripts/cdp-*.mjs` 做 IPC 冒烟、模式切换和配置校验                                                                                                     |
 
 当前 dev 基线：主窗口 `#/proxies`、`operationMode=standard`、`modeSelected=true`、语言 `zh-CN`。Playwright `browser_snapshot` 需要 `depth: 6` 左右才能看到完整侧边栏；`browser_evaluate` 调 `getAppConfig(true)` 已成功。Playwright 当前记录 1 条既有 console 错误（React 渲染 `<script>`），后续只比较新增错误。Chrome DevTools 的 `list_console_messages` 按会话记录，可能为空，不能据此判断历史错误不存在。
 
@@ -30,34 +31,64 @@ description: Clash Party 项目的 Electron UI 调试约定：dev 启动与 CDP 
 - 配置、简单模式、游戏加速：`src/main/config`、`src/main/simple`、`src/main/game`。
 - 内核：`extra/sidecar` 下的 mihomo 子进程，真实接管系统代理/TUN，见安全边界。
 
-| 关注点                 | 入口                                                                                                    |
-| ---------------------- | ------------------------------------------------------------------------------------------------------- |
-| 布局、模式选择、引导   | `src/renderer/src/App.tsx`                                                                              |
-| 路由                   | `src/renderer/src/routes/index.tsx`                                                                     |
-| 页面                   | `src/renderer/src/pages/*`                                                                              |
-| 设置分区               | `src/renderer/src/components/settings/*`                                                                |
-| 渲染层 IPC 封装        | `src/renderer/src/utils/ipc.ts`                                                                         |
-| preload 白名单         | `src/preload/index.ts`                                                                                  |
-| 主进程 handler         | `src/main/utils/ipc.ts`                                                                                 |
-| 窗口/托盘/生命周期     | `src/main/window.ts`、`resolve/floatingWindow.ts`、`resolve/tray.ts`、`lifecycle.ts`                    |
-| 配置/简单模式/游戏加速 | `src/main/config`、`src/main/simple`、`src/main/game`                                                   |
-| 现有 CDP 示例          | `game-accel/scripts/cdp-ipc-smoke.mjs`、`cdp-simple-mode.mjs`（该目录被 `.gitignore` 忽略，仅本地参考） |
+| 关注点                 | 入口                                                                                                                                |
+| ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| 布局、模式选择、引导   | `src/renderer/src/App.tsx`                                                                                                          |
+| 路由                   | `src/renderer/src/routes/index.tsx`                                                                                                 |
+| 页面                   | `src/renderer/src/pages/*`                                                                                                          |
+| 设置分区               | `src/renderer/src/components/settings/*`                                                                                            |
+| 渲染层 IPC 封装        | `src/renderer/src/utils/ipc.ts`                                                                                                     |
+| preload 白名单         | `src/preload/index.ts`                                                                                                              |
+| 主进程 handler         | `src/main/utils/ipc.ts`                                                                                                             |
+| 窗口/托盘/生命周期     | `src/main/window.ts`、`resolve/floatingWindow.ts`、`resolve/tray.ts`、`lifecycle.ts`                                                |
+| 配置/简单模式/游戏加速 | `src/main/config`、`src/main/simple`、`src/main/game`                                                                               |
+| 现有 CDP 示例          | `scripts/cdp-electron.mjs`；`game-accel/scripts/cdp-ipc-smoke.mjs`、`cdp-simple-mode.mjs`（该目录被 `.gitignore` 忽略，仅本地参考） |
 
 ## 启动 dev 与 CDP
 
 1. 退出旧 dev 实例。关闭主窗口只是隐藏到托盘，不是退出；用托盘退出或结束进程，不要同时跑两个 dev 实例。
-2. 启动：
+2. 先查端口占用。`9222` 经常被本机 Chrome / Chrome++ 占用；`/json/version` 若返回 404、非 Electron UA，或 Electron 日志出现 `Cannot start http server for devtools`，就换端口。
+3. 启动：
 
 ```powershell
 $env:REMOTE_DEBUGGING_PORT = "9222"
 pnpm dev
 ```
 
-3. 验证 `Invoke-RestMethod http://127.0.0.1:9222/json/version`，UA 应包含 `Electron/43.x`；再访问 `/json` 查看 targets。
-4. 调试悬浮窗时加 `FLOATING_SAFE_MODE=true`，得到带边框、可缩放、可关闭的普通窗口。
-5. 首次启动 `modeSelected=false` 时，主进程不会启动内核，界面先弹操作模式选择；处理后再做依赖内核的验证。
-6. 修改 `src/renderer` 走 HMR；修改 `src/main`/`src/preload` 会重启 Electron，CDP 端口随后重开，MCP 必须重连并重新选页。
-7. 主进程 attach：`$env:V8_INSPECTOR_PORT="5858"; pnpm dev`，Node 调试器连 5858；它与 9222 的渲染进程 CDP 是两套通道。
+若 `9222` 不可用：
+
+```powershell
+$env:REMOTE_DEBUGGING_PORT = "9229"
+$env:CDP_PORT = "9229"
+pnpm dev
+```
+
+4. 验证 `Invoke-RestMethod http://127.0.0.1:$env:REMOTE_DEBUGGING_PORT/json/version`，UA 应包含 `Electron/43.x`；再访问 `/json` 查看 targets。也可用 `node scripts/cdp-electron.mjs status`。
+5. 调试悬浮窗时加 `FLOATING_SAFE_MODE=true`，得到带边框、可缩放、可关闭的普通窗口。
+6. 首次启动 `modeSelected=false` 时，主进程不会启动内核，界面先弹操作模式选择；处理后再做依赖内核的验证。
+7. 修改 `src/renderer` 走 HMR；修改 `src/main`/`src/preload` 会重启 Electron，CDP 端口随后重开，MCP 必须重连并重新选页。
+8. 主进程 attach：`$env:V8_INSPECTOR_PORT="5858"; pnpm dev`，Node 调试器连 5858；它与渲染进程 CDP 是两套通道。
+
+## CDP 直连
+
+Playwright / Chrome DevTools MCP 有时会连到用户本机浏览器，而不是 Electron。这时不要操作 Chrome 标签页，改用仓库脚本直连 Electron：
+
+```powershell
+node scripts/cdp-electron.mjs status
+node scripts/cdp-electron.mjs invoke getAppConfig true
+node scripts/cdp-electron.mjs hash '#/settings'
+node scripts/cdp-electron.mjs screenshot out/mcp/settings.png
+node scripts/cdp-electron.mjs eval 'location.hash'
+```
+
+规则：
+
+- 脚本先按 `CDP_PORT` 探测；未设置时依次试 `9222`、`9229` 等，只接受 UA 含 `Electron/` 的端点。
+- 主窗口：标题 `Clash Party`，URL 含 `localhost` 且不含 `floating.html`。忽略 `devtools://`。悬浮窗加 `--floating`。
+- `invoke` 会检查 `{ invokeError }`；默认脱敏 `token`/`password`/`secret`。需要原始值时加 `--raw`，但不要把 token、订阅 URL、节点写进结论或截图说明。
+- `screenshot` 默认先 `showMainWindow`，产物写到 `out/mcp/`，不要提交。
+- `eval` 只用于调试当前 Electron 页面；断言优先走 `invoke`。
+- 本机 `pnpm` shim 损坏时，用 `npx --yes pnpm@11.8.0` 启动 `dev`。
 
 ## 目标选择
 
@@ -67,7 +98,7 @@ dev 会自动打开 DevTools，典型 target：
 - 悬浮窗：`http://localhost:5173/floating.html`，标题 `Clash Party Floating`。
 - DevTools：`devtools://...`，不要操作。
 
-规则：Playwright 用 `browser_tabs` 按 URL 选主窗口；Chrome DevTools 用 `list_pages` → `select_page`；忽略 DevTools 页面。5173 被占用时 Vite 会换端口，以实际 URL 为准。
+规则：Playwright 用 `browser_tabs` 按 URL 选主窗口；Chrome DevTools 用 `list_pages` → `select_page`；忽略 DevTools 页面。若 MCP 列出的是用户浏览器标签，改用 `scripts/cdp-electron.mjs`。5173 被占用时 Vite 会换端口，以实际 URL 为准。
 
 ## 路由与风险
 
@@ -151,7 +182,7 @@ dev 使用独立身份 `mihomo-party-dev`，用户数据在 `%APPDATA%\mihomo-pa
 
 ## 常用工作流
 
-1. 只读页面冒烟：启动 dev → 选主窗口 → 软导航 → `browser_snapshot` → 查 console → 用 IPC 读状态断言。
+1. 只读页面冒烟：启动 dev → 确认 Electron CDP 端口 → 选主窗口 → 软导航 → `browser_snapshot` 或 `cdp-electron.mjs screenshot` → 查 console → 用 IPC 读状态断言。
 2. 配置断言：`getAppConfig(true)` 记录初值 → 操作 → 再读对比 → 必要时还原。
 3. 内核状态：`mihomoVersion`、`mihomoGroups`、`mihomoRules`、`mihomoProxies`；内核未启动时这些会失败。
 4. 悬浮窗：`FLOATING_SAFE_MODE=true` → IPC `showFloatingWindow` → 选 `floating.html` → 操作后 `closeFloatingWindow`。
@@ -160,7 +191,7 @@ dev 使用独立身份 `mihomo-party-dev`，用户数据在 `%APPDATA%\mihomo-pa
 
 ## 阶段 B 游戏加速 UI 验证（B0）
 
-1. 启动：`$env:REMOTE_DEBUGGING_PORT="9222"; pnpm dev`；用 `browser_tabs` 选 `Clash Party`，忽略 DevTools。
+1. 启动：`$env:REMOTE_DEBUGGING_PORT="9222"; pnpm dev`（`9222` 被占用则换 `9229`）；用 `browser_tabs` 或 `scripts/cdp-electron.mjs status` 选 `Clash Party`，忽略 DevTools。
 2. 入口：侧边栏新增 `游戏加速` 后，先 `browser_snapshot` 找 ref，再 `browser_click`；用 `browser_evaluate` 断言 `location.hash === '#/game-accel'`。
 3. 页面：`browser_snapshot` 检查总开关、模式、三组选择、平台开关、游戏列表；结构不清楚时用 Chrome DevTools `take_snapshot`。
 4. 交互：关键控件加 `data-testid`（`game-enable`、`game-mode`、`game-group`、`platform-group`、`download-group`、`platform-steam`、`platform-epic`、`game-add-path`、`game-save`）；表单用 `browser_fill_form`，下拉用 `browser_select_option`。
@@ -173,21 +204,24 @@ dev 使用独立身份 `mihomo-party-dev`，用户数据在 `%APPDATA%\mihomo-pa
 
 ## 故障排查
 
-| 症状                           | 处理                                                                                          |
-| ------------------------------ | --------------------------------------------------------------------------------------------- |
-| 找不到 `localhost:5173` target | dev 未启动、启动失败，或 Vite 换了端口；核对终端与 `/json`                                    |
-| 工具操作到 DevTools/悬浮窗     | 按 URL 重新选主窗口                                                                           |
-| 主进程改动后工具失灵           | Electron 已重启，重连 MCP 并重新选页                                                          |
-| 窗口突然消失                   | 触发了 `Escape`/关窗；IPC `showMainWindow`                                                    |
-| 界面被模态框挡住               | `modeSelected=false` 的操作模式选择，或 driver.js 引导                                        |
-| 内核相关 IPC 报错              | 首次启动未选模式，或内核启动失败；看 `logs/clash-party-*.log`                                 |
-| IPC 返回 `{ invokeError }`     | handler 失败；按错误信息排查，不要当成功                                                      |
-| 悬浮窗点不到/截图透明          | 用 `FLOATING_SAFE_MODE=true` 重启                                                             |
-| 启动报单实例                   | 旧 dev 进程未退出                                                                             |
-| `prepare` 下载 sidecar 失败    | Node fetch 不读系统代理；用镜像或已有产物，不要手改 `extra/sidecar/` 与 `node_modules/.temp/` |
+| 症状                           | 处理                                                                                                |
+| ------------------------------ | --------------------------------------------------------------------------------------------------- |
+| 找不到 `localhost:5173` target | dev 未启动、启动失败，或 Vite 换了端口；核对终端与 `/json`                                          |
+| `/json/version` 不是 Electron  | `9222` 被 Chrome/Chrome++ 占用；换 `9229` 并设置 `CDP_PORT`，或跑 `scripts/cdp-electron.mjs status` |
+| MCP 列出的是普通网页标签       | MCP 连到了用户浏览器；改用 `scripts/cdp-electron.mjs` 直连 Electron                                 |
+| 工具操作到 DevTools/悬浮窗     | 按 URL 重新选主窗口                                                                                 |
+| 主进程改动后工具失灵           | Electron 已重启，重连 MCP 并重新选页                                                                |
+| 窗口突然消失                   | 触发了 `Escape`/关窗；IPC `showMainWindow`                                                          |
+| 界面被模态框挡住               | `modeSelected=false` 的操作模式选择，或 driver.js 引导                                              |
+| 内核相关 IPC 报错              | 首次启动未选模式，或内核启动失败；看 `logs/clash-party-*.log`                                       |
+| IPC 返回 `{ invokeError }`     | handler 失败；按错误信息排查，不要当成功                                                            |
+| 悬浮窗点不到/截图透明          | 用 `FLOATING_SAFE_MODE=true` 重启                                                                   |
+| 启动报单实例                   | 旧 dev 进程未退出                                                                                   |
+| `prepare` 下载 sidecar 失败    | Node fetch 不读系统代理；用镜像或已有产物，不要手改 `extra/sidecar/` 与 `node_modules/.temp/`       |
 
 ## 参考
 
 - [reference/ipc-channels.md](reference/ipc-channels.md)：白名单 channel、只读/可写分类、监听与探测配方。
 - [reference/scenarios.md](reference/scenarios.md)：只读冒烟、配置断言、悬浮窗、游戏加速、日志与编辑后验证的具体步骤。
+- `scripts/cdp-electron.mjs`：MCP 未接到 Electron 时的 CDP 直连、IPC 断言和截图入口。
 - 通用流程：用户级 `electron-ui-debug`。

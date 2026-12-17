@@ -1,6 +1,7 @@
 name: Release
 
 # Fork release pipeline. The upstream build.yml is removed; this workflow owns v* tags.
+# macOS packages are unsigned pkg files for both Intel and Apple Silicon.
 on:
   push:
     tags:
@@ -14,7 +15,22 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  create:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: Clash Party ${{ github.ref_name }}
+          body_path: changelog.md
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          token: ${{ secrets.GITHUB_TOKEN }}
+
   windows:
+    needs: [create]
     runs-on: windows-latest
     steps:
       - name: Checkout
@@ -52,20 +68,132 @@ jobs:
           Get-ChildItem dist/*portable.7z | ForEach-Object { 7z a $_.FullName PORTABLE }
       - name: Generate checksums
         run: pnpm checksum setup.exe portable.7z
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v6
+        with:
+          name: windows-x64
+          path: |
+            dist/*setup.exe
+            dist/*portable.7z
+            dist/*.sha256
+          if-no-files-found: error
+      - name: Publish Windows release assets
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          files: |
+            dist/*.sha256
+            dist/*setup.exe
+            dist/*portable.7z
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+  macos:
+    needs: [create]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: macos-15-intel
+          - arch: arm64
+            runner: macos-latest
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: 'pnpm'
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Verify version
+        run: |
+          pkg_version="$(node -p "require('./package.json').version")"
+          tag_version="${GITHUB_REF_NAME#v}"
+          if [ "$pkg_version" != "$tag_version" ]; then
+            echo "package.json version ($pkg_version) does not match tag ($tag_version)"
+            exit 1
+          fi
+      - name: Prepare sidecars
+        run: pnpm prepare --${{ matrix.arch }}
+      - name: Build unsigned macOS pkg
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        run: |
+          chmod +x build/pkg-scripts/postinstall build/pkg-scripts/preinstall
+          pnpm build:mac --${{ matrix.arch }}
+      - name: Verify pkg artifact
+        run: |
+          set -euo pipefail
+          ls -la dist
+          version="$(node -p "require('./package.json').version")"
+          pkg="dist/clash-party-macos-${version}-${{ matrix.arch }}.pkg"
+          test -f "$pkg"
+          expected="x86_64"
+          app_dir="dist/mac"
+          if [ "${{ matrix.arch }}" = "arm64" ]; then
+            expected="arm64"
+            app_dir="dist/mac-arm64"
+          fi
+          check_arch() {
+            local info
+            info="$(file "$1")"
+            echo "$info"
+            echo "$info" | grep -q "$expected"
+          }
+          check_arch "$app_dir/Clash Party.app/Contents/MacOS/Clash Party"
+          check_arch extra/sidecar/mihomo
+          check_arch extra/sidecar/mihomo-alpha
+          check_arch extra/sidecar/mihomo-smart
+          check_arch extra/files/party.mihomo.helper
+      - name: Generate checksums
+        run: pnpm checksum .pkg
+      - name: Upload macOS artifacts
+        uses: actions/upload-artifact@v6
+        with:
+          name: macos-${{ matrix.arch }}
+          path: |
+            dist/*.pkg
+            dist/*.sha256
+          if-no-files-found: error
+      - name: Publish macOS release assets
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          files: |
+            dist/*.sha256
+            dist/*.pkg
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+  updater:
+    needs: [windows, macos]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: 'pnpm'
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile --ignore-scripts
       - name: Generate latest.yml
         env:
-          FORK_RELEASE_PLATFORMS: windows
+          FORK_RELEASE_PLATFORMS: windows,macos
         run: pnpm updater
-      - name: Publish release
+      - name: Publish release metadata
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ github.ref_name }}
           name: Clash Party ${{ github.ref_name }}
           body_path: changelog.md
           prerelease: ${{ contains(github.ref_name, '-') }}
-          files: |
-            latest.yml
-            dist/*.sha256
-            dist/*setup.exe
-            dist/*portable.7z
+          files: latest.yml
           token: ${{ secrets.GITHUB_TOKEN }}

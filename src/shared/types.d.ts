@@ -319,6 +319,7 @@ interface IAppConfig {
   logCardStatus?: CardStatus
   hideConnectionCardWave?: boolean
   pauseSSID?: string[]
+  pausedBySSID?: boolean
   disableDnsOnPauseSSID?: boolean
   controlDnsBeforePause?: boolean
   ssidProfileMap?: Record<string, string>
@@ -372,6 +373,11 @@ interface IAppConfig {
   silentUpdate: boolean
   githubProxy?: string
   silentStart: boolean
+  mcpEnabled?: boolean
+  mcpAllowWrites?: boolean
+  mcpAutoApprove?: boolean
+  mcpPort?: number
+  mcpToken?: string
   autoCloseConnection: boolean
   autoCloseConnectionOnlyGroup?: boolean
   sysProxy: ISysProxyConfig
@@ -381,6 +387,7 @@ interface IAppConfig {
   disableCoreLog?: boolean
   userAgent?: string
   delayTestConcurrency?: number
+  yamlMaxAliasCount?: number
   delayTestUrl?: string
   delayTestTimeout?: number
   networkLatencyTargets?: INetworkLatencyTarget[]

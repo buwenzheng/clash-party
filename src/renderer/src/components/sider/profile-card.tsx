@@ -9,8 +9,9 @@ import { useSortable } from '@dnd-kit/sortable'
 import { CSS } from '@dnd-kit/utilities'
 import 'dayjs/locale/zh-cn'
 import dayjs from '@renderer/utils/dayjs'
-import React, { lazy, Suspense, useState } from 'react'
+import React, { lazy, Suspense, useCallback, useState } from 'react'
 import { useAppConfig } from '@renderer/hooks/use-app-config'
+import { useSimpleConfigRefresh } from '@renderer/hooks/use-simple-config-refresh'
 import { TiFolder } from 'react-icons/ti'
 import { useTranslation } from 'react-i18next'
 import useSWR from 'swr'
@@ -44,7 +45,12 @@ const ProfileCard: React.FC<Props> = (props) => {
   const [updating, setUpdating] = useState(false)
   const [showRuntimeConfig, setShowRuntimeConfig] = useState(false)
   const { profileConfig, addProfileItem } = useProfileConfig()
-  useSWR(simpleMode ? 'getSimpleConfig' : null, simpleMode ? getSimpleConfig : null)
+  const { mutate: mutateSimple } = useSWR(
+    simpleMode ? 'getSimpleConfig' : null,
+    simpleMode ? getSimpleConfig : null
+  )
+  const refreshSimple = useCallback(() => mutateSimple(), [mutateSimple])
+  useSimpleConfigRefresh(refreshSimple, simpleMode)
   const { current, items } = profileConfig ?? {}
   const remoteCount = items?.filter((item) => item.type === 'remote').length ?? 0
   const localCount = items?.filter((item) => item.type === 'local').length ?? 0

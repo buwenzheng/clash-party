@@ -20,13 +20,16 @@ import type {
   GuardAlert,
   PlatformPreset
 } from '../../shared/game/types'
+import { DEFAULT_DELAY_TEST_CONCURRENCY } from '../../shared/appConfig'
 import {
   mihomoChangeProxy,
-  mihomoGroupDelay,
   mihomoGroups,
   mihomoHotReloadConfig,
+  mihomoProxyDelay,
   mihomoUnfixedProxy
 } from '../core/mihomoApi'
+import { getAppConfig } from '../config'
+import { mapWithConcurrency } from '../utils/concurrency'
 import { mainWindow } from '../window'
 import { isValidDomain, normalizeDomain } from '../../shared/game/rule-utils'
 import {
@@ -231,14 +234,29 @@ export async function gameAccelOptimizeGroup(groupName: string): Promise<string 
   const groups = await mihomoGroups()
   const group = groups.find((item) => item.name === target)
   if (!group) throw new Error('Group not found')
-  const delays = await mihomoGroupDelay(target)
+  const { delayTestConcurrency } = await getAppConfig()
+  const concurrency =
+    delayTestConcurrency && delayTestConcurrency > 0
+      ? delayTestConcurrency
+      : DEFAULT_DELAY_TEST_CONCURRENCY
+  const delays = await mapWithConcurrency(group.all, concurrency, async (proxy) => {
+    try {
+      const result = await mihomoProxyDelay(
+        proxy.name,
+        group.testUrl,
+        'provider-name' in proxy ? proxy['provider-name'] : undefined
+      )
+      return { name: proxy.name, delay: result.delay }
+    } catch {
+      return { name: proxy.name, delay: undefined }
+    }
+  })
   let best: string | undefined
   let bestDelay = Number.POSITIVE_INFINITY
-  for (const proxy of group.all) {
-    const delay = delays[proxy.name]
-    if (typeof delay === 'number' && delay > 0 && delay < bestDelay) {
-      best = proxy.name
-      bestDelay = delay
+  for (const item of delays) {
+    if (typeof item.delay === 'number' && item.delay > 0 && item.delay < bestDelay) {
+      best = item.name
+      bestDelay = item.delay
     }
   }
   if (!best) return undefined

@@ -28,6 +28,8 @@ import {
   mihomoRulesDisable
 } from '../core/mihomoApi'
 import { gameAccelHandlers } from '../game/ipc'
+import { importMcpAgent } from '../mcp/agents'
+import { getMcpStatus } from '../mcp'
 import { checkAutoRun, disableAutoRun, enableAutoRun } from '../sys/autoRun'
 import {
   getAppConfig,
@@ -422,6 +424,9 @@ const asyncHandlers: Record<string, AsyncFn> = {
   removePlugin,
   updatePluginProfile,
   patchPluginItem,
+  // MCP
+  importMcpAgent,
+  getMcpStatus,
   // Misc
   getGistUrl,
   generateGistAgeKeyPair,

@@ -193,6 +193,12 @@ const Proxies: React.FC = () => {
     error: simpleError,
     mutate: mutateSimple
   } = useSWR(editing ? 'getSimpleConfig' : null, getSimpleConfig)
+  useEffect(() => {
+    if (!editing) return
+    return window.electron.ipcRenderer.on('simpleConfigUpdated', () => {
+      void mutateSimple()
+    })
+  }, [editing, mutateSimple])
   const { configuredGroups, groupConfigError } = useMemo(() => {
     if (!simpleState) return { configuredGroups: [] }
     try {
@@ -1074,7 +1080,7 @@ const Proxies: React.FC = () => {
             groupCounts={groupCounts}
             defaultItemHeight={80}
             increaseViewportBy={{ top: 150, bottom: 150 }}
-            overscan={200}
+            overscan={{ main: 200, reverse: 200 }}
             computeItemKey={(index, groupIndex) => `${groupIndex}-${index}`}
             groupContent={renderGroupContent}
             itemContent={renderItemContent}

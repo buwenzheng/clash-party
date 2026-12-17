@@ -11,7 +11,8 @@ import {
 import { useSortable } from '@dnd-kit/sortable'
 import { CSS } from '@dnd-kit/utilities'
 import { useAppConfig } from '@renderer/hooks/use-app-config'
-import React from 'react'
+import { useSimpleConfigRefresh } from '@renderer/hooks/use-simple-config-refresh'
+import React, { useCallback } from 'react'
 import { useTranslation } from 'react-i18next'
 import useSWR from 'swr'
 import { DEFAULT_CONTROL_SNIFF } from '../../../../shared/appConfig'
@@ -28,6 +29,8 @@ const SniffCard: React.FC<Props> = (props) => {
     appConfig?.operationMode === 'simple' ? 'getSimpleConfig' : null,
     getSimpleConfig
   )
+  const refreshSimple = useCallback(() => mutateSimpleState(), [mutateSimpleState])
+  useSimpleConfigRefresh(refreshSimple, appConfig?.operationMode === 'simple')
   const { iconOnly, expanded } = props
   const {
     sniffCardStatus = 'col-span-1',

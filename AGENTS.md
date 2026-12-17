@@ -12,7 +12,9 @@
 
 - Follow `.qoder/skills/clash-party-ui-debug/SKILL.md` for Electron renderer work.
 - Start dev with `$env:REMOTE_DEBUGGING_PORT="9222"; pnpm dev`; attach to the main window (`Clash Party`), not DevTools or the floating window.
+- Before attaching, confirm `http://127.0.0.1:<port>/json/version` UA contains `Electron/`. If `9222` is already used by Chrome or another debugger, start Electron on a free port such as `9229` and set `CDP_PORT`.
 - Prefer `playwright-electron` for snapshots, clicks, forms, console and screenshots. Use `chrome-devtools-electron` for a11y snapshots, CSS, network details and performance traces. Keep `debug-electron` as a fallback only; its Windows log reader is not reliable.
+- If those MCP sessions are attached to the user's browser instead of Electron, use `node scripts/cdp-electron.mjs` (`status`, `invoke`, `hash`, `screenshot`, `eval`) against the Electron CDP port. Do not operate Chrome tabs as if they were Clash Party.
 - After HMR, route changes or an Electron restart, take a fresh snapshot and reconnect MCP sessions. Old refs and pages are invalid.
 - Assert IPC results and check `invokeError`; do not depend on localized UI text.
 - Put UI artifacts in `out/mcp/` and do not commit them. Clean up test configuration and restore the default disabled state after game acceleration tests.

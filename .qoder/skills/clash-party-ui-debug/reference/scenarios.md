@@ -10,18 +10,19 @@
 
 ## 0. 启动与目标确认
 
-1. 确认没有旧 dev 实例；`$env:REMOTE_DEBUGGING_PORT="9222"; pnpm dev`。
-2. `Invoke-RestMethod http://127.0.0.1:9222/json/version`，UA 含 `Electron/43.x`。
-3. `GET /json` 找 target：主窗口 URL 含 `localhost:5173`（或实际 Vite 端口）且不含 `floating.html`；悬浮窗含 `floating.html`；忽略 `devtools://`。
-4. 选主窗口后先 `getAppConfig(true)`：
+1. 确认没有旧 dev 实例。先查 `9222` 是否已被 Chrome 占用；`/json/version` 的 UA 必须含 `Electron/`。占用时改 `$env:REMOTE_DEBUGGING_PORT="9229"` 并设置 `$env:CDP_PORT="9229"`。
+2. `$env:REMOTE_DEBUGGING_PORT="9222"; pnpm dev`。
+3. `Invoke-RestMethod http://127.0.0.1:<port>/json/version`，UA 含 `Electron/43.x`。也可用 `node scripts/cdp-electron.mjs status`。
+4. `GET /json` 或脚本 `status` 找 target：主窗口 URL 含 `localhost:5173`（或实际 Vite 端口）且不含 `floating.html`；悬浮窗含 `floating.html`；忽略 `devtools://`。若 MCP 列出的是用户浏览器标签，改用 `scripts/cdp-electron.mjs`。
+5. 选主窗口后先 `getAppConfig(true)`：
    - `modeSelected === false`：主进程尚未启动内核，界面会弹操作模式选择。停止自动化，交给用户选择；不要用 `patchAppConfig` 伪造 `modeSelected`。
    - `modeSelected === true`：继续。
-5. 若目标窗口被隐藏：IPC `showMainWindow`。
+6. 若目标窗口被隐藏：IPC `showMainWindow`。
 
 ## 1. 只读 UI 冒烟（设置页）
 
-1. 软导航：`location.hash = '#/settings'`。
-2. `browser_snapshot` 确认设置页的 8 个分区都存在（顺序对应 GeneralConfig、SubStoreConfig、SiderConfig、WebdavConfig、MihomoConfig、ShortcutConfig、LocalBackupConfig、Actions；文案随语言变化）。
+1. 软导航：`location.hash = '#/settings'`，或 `node scripts/cdp-electron.mjs hash '#/settings'`。
+2. `browser_snapshot` 确认设置页分区都存在（含 GeneralConfig、MCP、SubStoreConfig、SiderConfig、WebdavConfig、MihomoConfig、ShortcutConfig、LocalBackupConfig、Actions；文案随语言变化）。MCP 不可用时用 `node scripts/cdp-electron.mjs screenshot out/mcp/settings.png` 和 IPC 断言。
 3. `getAppConfig(true)` 记录 `language`、`appTheme`、`useWindowFrame`、`disableHardwareAcceleration` 等，和界面显示对照。
 4. 需要视觉确认时再 `browser_take_screenshot`；纯结构断言不要截图。
 5. 不要点会重启应用或弹原生对话框的项：窗口边框、硬件加速、导入主题、托盘图标裁剪、备份恢复、Open DevTools。

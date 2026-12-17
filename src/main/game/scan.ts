@@ -1,10 +1,17 @@
+import { execFile } from 'node:child_process'
 import { mkdir, readFile, readdir, stat } from 'node:fs/promises'
+import os from 'node:os'
 import path from 'node:path'
+import { promisify } from 'node:util'
+import { parse } from 'plist'
 import { GAME_ACCEL_LOG_SCOPE } from '../../shared/game/constants'
 import type { GameCandidate, GameSource } from '../../shared/game/types'
 import { atomicWriteFile } from '../utils/safeFile'
 import { createLogger } from '../utils/logger'
 import { gameAccelCachePath } from './store'
+import { isMacGameCategory } from './mac-category'
+
+const execFileAsync = promisify(execFile)
 
 const logger = createLogger(GAME_ACCEL_LOG_SCOPE)
 const VDF_PATH = /"path"\s+"([^"]+)"/g
@@ -30,6 +37,7 @@ async function isDirectory(target: string): Promise<boolean> {
 }
 
 function steamRoots(): string[] {
+  const home = os.homedir()
   const roots = [
     process.env.ProgramFiles,
     process.env['ProgramFiles(x86)'],
@@ -38,6 +46,15 @@ function steamRoots(): string[] {
     .filter((value): value is string => Boolean(value))
     .map((value) => path.join(value, 'Steam'))
   if (process.platform === 'win32') roots.push('C:\\Steam')
+  if (process.platform === 'darwin') {
+    roots.push(
+      path.join(home, 'Library', 'Application Support', 'Steam'),
+      '/Users/Shared/Library/Application Support/Steam'
+    )
+  }
+  if (process.platform === 'linux') {
+    roots.push(path.join(home, '.steam', 'steam'), path.join(home, '.local', 'share', 'Steam'))
+  }
   return [...new Set(roots.map((value) => path.resolve(value)))]
 }
 
@@ -90,11 +107,44 @@ async function scanSteam(): Promise<GameCandidate[]> {
   return candidates
 }
 
+function epicManifestDirs(): string[] {
+  const home = os.homedir()
+  if (process.platform === 'win32') {
+    return process.env.ProgramData
+      ? [path.join(process.env.ProgramData, 'Epic', 'EpicGamesLauncher', 'Data', 'Manifests')]
+      : []
+  }
+  if (process.platform === 'darwin') {
+    return [
+      path.join(
+        home,
+        'Library',
+        'Application Support',
+        'Epic',
+        'EpicGamesLauncher',
+        'Data',
+        'Manifests'
+      ),
+      '/Users/Shared/Epic/EpicGamesLauncher/Data/Manifests'
+    ]
+  }
+  return [
+    path.join(home, '.config', 'Epic', 'EpicGamesLauncher', 'Data', 'Manifests'),
+    path.join(home, '.local', 'share', 'Epic', 'EpicGamesLauncher', 'Data', 'Manifests')
+  ]
+}
+
 async function scanEpic(): Promise<GameCandidate[]> {
-  const manifestDir = process.env.ProgramData
-    ? path.join(process.env.ProgramData, 'Epic', 'EpicGamesLauncher', 'Data', 'Manifests')
-    : ''
-  if (!manifestDir || !(await isDirectory(manifestDir))) return []
+  const candidates: GameCandidate[] = []
+  for (const manifestDir of epicManifestDirs()) {
+    if (!(await isDirectory(manifestDir))) continue
+    candidates.push(...(await scanEpicManifests(manifestDir)))
+  }
+  return candidates
+}
+
+async function scanEpicManifests(manifestDir: string): Promise<GameCandidate[]> {
+  if (!(await isDirectory(manifestDir))) return []
 
   const candidates: GameCandidate[] = []
   const entries = await readdir(manifestDir).catch(() => [])
@@ -147,6 +197,73 @@ function dedupe(candidates: GameCandidate[]): GameCandidate[] {
     seen.add(key)
     return true
   })
+}
+
+export { isMacGameCategory }
+
+async function readMacAppInfo(appPath: string): Promise<Record<string, unknown> | undefined> {
+  const infoPath = path.join(appPath, 'Contents', 'Info.plist')
+  try {
+    const { stdout } = await execFileAsync('plutil', ['-convert', 'xml1', '-o', '-', infoPath], {
+      timeout: 3000,
+      maxBuffer: 1024 * 1024
+    })
+    const parsed: unknown = parse(String(stdout))
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : undefined
+  } catch {
+    return undefined
+  }
+}
+
+async function scanMacApps(): Promise<GameCandidate[]> {
+  if (process.platform !== 'darwin') return []
+  const home = os.homedir()
+  const roots = ['/Applications', path.join(home, 'Applications')]
+  const skip = new Set([
+    'Clash Party.app',
+    'Utilities.app',
+    'System Settings.app',
+    'System Preferences.app'
+  ])
+  const candidates: GameCandidate[] = []
+  for (const root of roots) {
+    if (!(await isDirectory(root))) continue
+    const entries = await readdir(root, { withFileTypes: true }).catch(() => [])
+    for (const entry of entries) {
+      if (!entry.isDirectory() || !entry.name.endsWith('.app') || skip.has(entry.name)) continue
+      const directory = path.join(root, entry.name)
+      const info = await readMacAppInfo(directory)
+      if (!isMacGameCategory(info?.LSApplicationCategoryType)) continue
+      const macosDir = path.join(directory, 'Contents', 'MacOS')
+      const executables: string[] = []
+      if (await isDirectory(macosDir)) {
+        const files = await readdir(macosDir).catch(() => [])
+        for (const file of files) {
+          executables.push(path.join(macosDir, file))
+        }
+      }
+      const displayName =
+        typeof info?.CFBundleDisplayName === 'string' && info.CFBundleDisplayName.trim()
+          ? info.CFBundleDisplayName.trim()
+          : typeof info?.CFBundleName === 'string' && info.CFBundleName.trim()
+            ? info.CFBundleName.trim()
+            : entry.name.replace(/\.app$/i, '')
+      candidates.push({
+        source: 'manual',
+        sourceId:
+          typeof info?.CFBundleIdentifier === 'string' && info.CFBundleIdentifier.trim()
+            ? info.CFBundleIdentifier.trim()
+            : entry.name.replace(/\.app$/i, ''),
+        name: displayName,
+        directory,
+        executables,
+        added: false
+      })
+    }
+  }
+  return candidates
 }
 
 async function scanKnownFolders(): Promise<GameCandidate[]> {
@@ -208,7 +325,8 @@ export async function scanGameCandidates(): Promise<GameCandidate[]> {
   const candidates = dedupe([
     ...(await scanSteam()),
     ...(await scanEpic()),
-    ...(await scanKnownFolders())
+    ...(await scanKnownFolders()),
+    ...(await scanMacApps())
   ])
   logger.info(`Game scan finished, candidates=${candidates.length}`)
   return candidates

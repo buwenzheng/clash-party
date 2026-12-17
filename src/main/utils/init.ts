@@ -81,6 +81,25 @@ export function safeShowErrorBox(titleKey: string, message: string): void {
   dialog.showErrorBox(title, message)
 }
 
+// 应用运行中的错误提示。showErrorBox 会卡住主进程：窗口不再重绘，内核输出也没人读。
+// app ready 之前 showMessageBox 不可用，只能退回 showErrorBox。
+export function showErrorBoxAsync(titleKey: string, message: string): void {
+  if (!app.isReady()) {
+    safeShowErrorBox(titleKey, message)
+    return
+  }
+  let title: string
+  try {
+    title = i18next.t(titleKey)
+    if (!title || title === titleKey) throw new Error('Translation not ready')
+  } catch {
+    const isZh = app.getLocale().startsWith('zh')
+    const lang = isZh ? resources['zh-CN'].translation : resources['en-US'].translation
+    title = lang[titleKey] || (isZh ? '错误' : 'Error')
+  }
+  dialog.showMessageBox({ type: 'error', title, message: title, detail: message }).catch(() => {})
+}
+
 async function fixDataDirPermissions(): Promise<void> {
   if (process.platform !== 'darwin') return
 

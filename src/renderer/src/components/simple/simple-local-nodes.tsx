@@ -1,16 +1,19 @@
 import { Card, CardBody } from '@heroui/react'
 import { toast } from '@renderer/components/base/toast'
 import { getSimpleConfig, removeSimpleNode } from '@renderer/utils/ipc'
-import { useMemo, useState } from 'react'
+import { useCallback, useMemo, useState } from 'react'
 import { MdAdd } from 'react-icons/md'
 import { parse } from 'yaml'
 import useSWR from 'swr'
+import { useSimpleConfigRefresh } from '@renderer/hooks/use-simple-config-refresh'
 import type { SimpleObject } from '../../../../shared/simple-config'
 import SimpleNodeCard from './simple-node-card'
 import SimpleNodeModal from './simple-node-modal'
 
 const SimpleLocalNodes: React.FC = () => {
   const { data, mutate } = useSWR('getSimpleConfig', getSimpleConfig)
+  const refresh = useCallback(() => mutate(), [mutate])
+  useSimpleConfigRefresh(refresh)
   const [editing, setEditing] = useState<string>()
   const [creating, setCreating] = useState(false)
   const nodes = useMemo<SimpleObject[]>(() => {

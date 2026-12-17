@@ -8,7 +8,8 @@ import { patchControledMihomoConfig, setControlDns, getSimpleConfig } from '@ren
 import { useSortable } from '@dnd-kit/sortable'
 import { CSS } from '@dnd-kit/utilities'
 import { useAppConfig } from '@renderer/hooks/use-app-config'
-import React, { useState } from 'react'
+import { useSimpleConfigRefresh } from '@renderer/hooks/use-simple-config-refresh'
+import React, { useCallback, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import useSWR from 'swr'
 import { DEFAULT_CONTROL_DNS } from '../../../../shared/appConfig'
@@ -25,6 +26,8 @@ const DNSCard: React.FC<Props> = (props) => {
     appConfig?.operationMode === 'simple' ? 'getSimpleConfig' : null,
     getSimpleConfig
   )
+  const refreshSimple = useCallback(() => mutateSimpleState(), [mutateSimpleState])
+  useSimpleConfigRefresh(refreshSimple, appConfig?.operationMode === 'simple')
   const { iconOnly, expanded } = props
   const [applying, setApplying] = useState(false)
   // 弹窗保存待确认指纹，开关以后端状态为准。

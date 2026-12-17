@@ -62,6 +62,10 @@ interface IpcApi {
   // Config
   getAppConfig: (force?: boolean) => Promise<IAppConfig>
   patchAppConfig: (patch: Partial<IAppConfig>) => Promise<void>
+  importMcpAgent: (
+    agent: import('../../../shared/mcp-agents').McpAgent
+  ) => Promise<import('../../../shared/mcp-agents').McpAgentImportResult>
+  getMcpStatus: () => Promise<{ running: boolean; port: number | null }>
   setControlDns: (enabled: boolean, confirmation?: string) => Promise<IControlDnsApplyResult>
   takeDnsOverrideAutoDisabledNotice: () => Promise<boolean>
   getControledMihomoConfig: (force?: boolean) => Promise<Partial<IMihomoConfig>>
@@ -316,6 +320,8 @@ export const {
   // Config
   getAppConfig,
   patchAppConfig,
+  importMcpAgent,
+  getMcpStatus,
   setControlDns,
   takeDnsOverrideAutoDisabledNotice,
   getControledMihomoConfig,
