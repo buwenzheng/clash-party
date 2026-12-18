@@ -2,6 +2,9 @@ name: Release
 
 # Fork release pipeline. The upstream build.yml is removed; this workflow owns v* tags.
 # macOS packages are unsigned pkg files for both Intel and Apple Silicon.
+#
+# Releases stay draft until Windows succeeds and latest.yml is uploaded, so
+# /releases/latest/download/latest.yml never points at an incomplete release.
 on:
   push:
     tags:
@@ -20,12 +23,13 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v6
-      - name: Create GitHub Release
+      - name: Create draft GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ github.ref_name }}
           name: Clash Party ${{ github.ref_name }}
           body_path: changelog.md
+          draft: true
           prerelease: ${{ contains(github.ref_name, '-') }}
           token: ${{ secrets.GITHUB_TOKEN }}
 
@@ -81,6 +85,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ github.ref_name }}
+          draft: true
           files: |
             dist/*.sha256
             dist/*setup.exe
@@ -164,6 +169,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ github.ref_name }}
+          draft: true
           files: |
             dist/*.sha256
             dist/*.pkg
@@ -171,6 +177,7 @@ jobs:
 
   updater:
     needs: [windows, macos]
+    if: always() && needs.windows.result == 'success'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -184,9 +191,18 @@ jobs:
           cache: 'pnpm'
       - name: Install dependencies
         run: pnpm install --frozen-lockfile --ignore-scripts
+      - name: Choose release platforms
+        id: platforms
+        run: |
+          platforms=windows
+          if [ "${{ needs.macos.result }}" = "success" ]; then
+            platforms=windows,macos
+          fi
+          echo "value=${platforms}" >> "$GITHUB_OUTPUT"
+          echo "Publishing latest.yml for: ${platforms}"
       - name: Generate latest.yml
         env:
-          FORK_RELEASE_PLATFORMS: windows,macos
+          FORK_RELEASE_PLATFORMS: ${{ steps.platforms.outputs.value }}
         run: pnpm updater
       - name: Publish release metadata
         uses: softprops/action-gh-release@v2
@@ -194,6 +210,7 @@ jobs:
           tag_name: ${{ github.ref_name }}
           name: Clash Party ${{ github.ref_name }}
           body_path: changelog.md
+          draft: false
           prerelease: ${{ contains(github.ref_name, '-') }}
           files: latest.yml
           token: ${{ secrets.GITHUB_TOKEN }}
