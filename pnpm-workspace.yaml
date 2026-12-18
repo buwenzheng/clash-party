@@ -11,5 +11,16 @@ publicHoistPattern:
 shamefullyHoist: true
 virtualStoreDirMaxLength: 80
 verifyDepsBeforeRun: false
+# Keep Mac/Windows native optional bindings in the lockfile so CI installs
+# on Intel Mac runners still get @tailwindcss/oxide-darwin-x64.
+supportedArchitectures:
+  os:
+    - current
+    - darwin
+    - win32
+  cpu:
+    - current
+    - x64
+    - arm64
 patchedDependencies:
   vite-plugin-monaco-editor@1.1.0: patches/vite-plugin-monaco-editor@1.1.0.patch
