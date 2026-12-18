@@ -1,17 +1,26 @@
 import { isIP } from 'node:net'
-import { GAME_ACCEL_DEFAULT_TEST_URL } from '../../shared/game/constants'
+import {
+  GAME_ACCEL_DEFAULT_TEST_URL,
+  GAME_ACCEL_INFO_NODE_FILTER,
+  GAME_ACCEL_URL_TEST_INTERVAL_SEC,
+  GAME_ACCEL_URL_TEST_TOLERANCE_MS
+} from '../../shared/game/constants'
 import {
   directoryToProcessPathRegex,
   isValidCidr,
+  isValidDirectoryPath,
   isValidGroupName,
   isValidProcessName,
   isValidProcessPath,
-  normalizeDomain
+  matchesGroupFilter,
+  normalizeDomain,
+  processPathToRegex
 } from '../../shared/game/rule-utils'
 import type {
   AntiCheatPreset,
   GameAccelConfig,
   GameAccelDiagnostic,
+  GameAccelRegion,
   GameItem,
   GeneratedRuleLayer,
   GeneratedSummary,
@@ -61,16 +70,30 @@ export interface CompileGameAccelResult {
   diagnostics: GameAccelDiagnostic[]
 }
 
+interface RegionGroup {
+  name: string
+  filter: string
+  /** Static nodes pre-filtered by name and UDP support; providers are filtered by mihomo. */
+  proxies: string[]
+}
+
 interface CompileContext {
   gameGroup: string
   platformGroup: string
   downloadGroup: string
-  regionGroups: { name: string; filter: string }[]
+  /** Empty when there is nothing to test. */
+  autoGroup: string
+  autoProxies: string[]
+  /** Empty when no enabled game overrides the game group. */
+  antiCheatGroup: string
+  regionGroups: RegionGroup[]
+  providerNames: string[]
   platformUpstream: string
   enabledPresets: PlatformPreset[]
   proxyNames: Set<string>
   proxyGroupNames: Set<string>
   antiCheatPreset: AntiCheatPreset
+  gamePolicies: Map<string, string>
 }
 
 const LAN_RULES = [
@@ -85,7 +108,7 @@ const LAN_RULES = [
   'DOMAIN-SUFFIX,localhost,DIRECT'
 ]
 
-const KNOWN_GEOSITE = new Set([
+export const KNOWN_GEOSITE = new Set([
   'steam',
   'steam@cn',
   'epicgames',
@@ -100,7 +123,8 @@ const KNOWN_GEOSITE = new Set([
 
 function emptySummary(): GeneratedSummary {
   return {
-    groupNames: { game: '', platform: '', download: '' },
+    groupNames: { game: '', platform: '', download: '', auto: '', antiCheat: '' },
+    gamePolicies: {},
     groups: [],
     rules: [],
     ruleProviders: [],
@@ -188,33 +212,91 @@ function detectPlatformUpstream(
   return 'DIRECT'
 }
 
-function regionHasMatches(
-  filter: string,
-  profile: GameAccelProfile,
+function isUdpCapable(proxy: MihomoProxy): boolean {
+  return proxy.udp === true || ['hysteria', 'hysteria2', 'tuic', 'wireguard'].includes(proxy.type)
+}
+
+function getProxyProviders(profile: GameAccelProfile): string[] {
+  const providers = (profile as unknown as Record<string, unknown>)['proxy-providers']
+  return providers && typeof providers === 'object' && !Array.isArray(providers)
+    ? Object.keys(providers)
+    : []
+}
+
+/** Drops subscription notice entries; keeps everything if the filter would empty the list. */
+function gameCandidates(proxies: MihomoProxy[]): MihomoProxy[] {
+  const usable = proxies.filter(
+    (proxy) => matchesGroupFilter(GAME_ACCEL_INFO_NODE_FILTER, proxy.name) !== true
+  )
+  return usable.length ? usable : proxies
+}
+
+/** Games need UDP; fall back to every node so a TCP-only subscription still gets a group. */
+function preferUdp(proxies: MihomoProxy[]): string[] {
+  const udp = proxies.filter(isUdpCapable)
+  return (udp.length ? udp : proxies).map((proxy) => proxy.name)
+}
+
+/** Returns the static members of a region group, or undefined when the region is skipped. */
+function resolveRegionMembers(
+  region: GameAccelRegion,
+  candidates: MihomoProxy[],
+  hasProviders: boolean,
   diagnostics: GameAccelDiagnostic[]
-): boolean {
-  if (!filter.trim()) return true
-  const pattern = filter.trim().replace(/^\(\?i\)/, '')
-  let regex: RegExp
-  try {
-    regex = new RegExp(pattern, 'i')
-  } catch {
+): string[] | undefined {
+  const filter = region.filter.trim()
+  if (filter && matchesGroupFilter(filter, '') === undefined) {
     diagnostics.push({
       level: 'warning',
       code: 'REGION_FILTER_INVALID',
       message: 'Region filter is not a valid regular expression, skipping the region',
-      params: { filter }
+      params: { region: region.name, filter }
     })
-    return false
+    return undefined
   }
-  // Provider nodes are only known at runtime; keep the region group and let mihomo apply
-  // the filter instead of incorrectly reporting the region as empty.
-  if (getProxyProviders(profile).length > 0) return true
-  const names = [
-    ...(profile.proxies ?? []).map((proxy) => proxy.name),
-    ...(profile['proxy-groups'] ?? []).map((group) => group.name)
-  ]
-  return names.some((name) => regex.test(name))
+  const matched = candidates.filter(
+    (proxy) => !filter || matchesGroupFilter(filter, proxy.name) === true
+  )
+  if (!matched.length && !hasProviders) {
+    diagnostics.push({
+      level: 'info',
+      code: 'REGION_EMPTY',
+      message: 'Region has no matching proxy, skipping group',
+      params: { region: region.name }
+    })
+    return undefined
+  }
+  if (matched.length && !matched.some(isUdpCapable)) {
+    diagnostics.push({
+      level: 'info',
+      code: 'REGION_NO_UDP',
+      message: 'No node in this region declares UDP support, using all matching nodes',
+      params: { region: region.name }
+    })
+  }
+  return preferUdp(matched)
+}
+
+function collectAntiCheat(
+  config: GameAccelConfig,
+  enabledPresets: PlatformPreset[],
+  antiCheatPreset: AntiCheatPreset
+): Map<string, 'follow' | 'direct'> {
+  const mapping = new Map<string, 'follow' | 'direct'>()
+  if (!config.antiCheat) return mapping
+  for (const entry of antiCheatPreset.entries) mapping.set(entry.process, entry.policy)
+  for (const [process, policy] of Object.entries(config.antiCheatPolicy ?? {})) {
+    mapping.set(process, policy)
+  }
+  for (const preset of enabledPresets) {
+    for (const entry of preset.antiCheat ?? []) mapping.set(entry.process, entry.policy)
+  }
+  for (const game of config.games.filter((item) => item.enable)) {
+    for (const [process, policy] of Object.entries(game.antiCheat ?? {})) {
+      mapping.set(process, policy)
+    }
+  }
+  return mapping
 }
 
 function buildContext(
@@ -261,18 +343,34 @@ function buildContext(
       return [mergePlatformPreset(preset, setting)]
     })
 
+  const providerNames = getProxyProviders(profile)
+  const candidates = gameCandidates(proxies)
+  const autoProxies = preferUdp(candidates)
+  const autoGroup =
+    autoProxies.length || providerNames.length
+      ? ensureUniqueName(
+          sanitizeGroupName(config.groupNames.auto, '🎮 自动优选', diagnostics),
+          usedNames
+        )
+      : ''
+  if (proxies.length && !proxies.some(isUdpCapable)) {
+    diagnostics.push({
+      level: 'info',
+      code: 'NO_UDP_NODES',
+      message: 'No static node declares UDP support; games may fall back to TCP'
+    })
+  }
+
   const regionGroups = config.regions
     .filter((region) => region.enable)
     .flatMap((region) => {
-      if (!regionHasMatches(region.filter, profile, diagnostics)) {
-        diagnostics.push({
-          level: 'warning',
-          code: 'REGION_EMPTY',
-          message: 'Region has no matching proxy, skipping group',
-          params: { region: region.name }
-        })
-        return []
-      }
+      const members = resolveRegionMembers(
+        region,
+        candidates,
+        providerNames.length > 0,
+        diagnostics
+      )
+      if (!members) return []
       const name = ensureUniqueName(
         sanitizeGroupName(
           `${config.groupNames.regionPrefix}${region.name}`,
@@ -281,31 +379,44 @@ function buildContext(
         ),
         usedNames
       )
-      return [{ name, filter: region.filter }]
+      return [{ name, filter: region.filter.trim(), proxies: members }]
     })
 
-  return {
+  const context: CompileContext = {
     gameGroup,
     platformGroup,
     downloadGroup,
+    autoGroup,
+    autoProxies,
+    antiCheatGroup: '',
     regionGroups,
+    providerNames,
     platformUpstream,
     enabledPresets,
     proxyNames: new Set(proxies.map((proxy) => proxy.name)),
     proxyGroupNames: new Set(groups.map((group) => group.name)),
-    antiCheatPreset
+    antiCheatPreset,
+    gamePolicies: new Map()
   }
-}
 
-function isUdpCapable(proxy: MihomoProxy): boolean {
-  return proxy.udp === true || ['hysteria', 'hysteria2', 'tuic', 'wireguard'].includes(proxy.type)
-}
+  for (const game of config.games.filter((item) => item.enable)) {
+    context.gamePolicies.set(game.id, resolveGamePolicy(game, context, diagnostics))
+  }
 
-function getProxyProviders(profile: GameAccelProfile): string[] {
-  const providers = (profile as unknown as Record<string, unknown>)['proxy-providers']
-  return providers && typeof providers === 'object' && !Array.isArray(providers)
-    ? Object.keys(providers)
-    : []
+  // A dedicated selector lets the runtime point shared anti-cheat services at whichever
+  // game is running, instead of pinning them to the game group.
+  const hasFollower = [...collectAntiCheat(config, enabledPresets, antiCheatPreset).values()].some(
+    (policy) => policy === 'follow'
+  )
+  const hasOverride = [...context.gamePolicies.values()].some((policy) => policy !== gameGroup)
+  if (hasFollower && hasOverride) {
+    context.antiCheatGroup = ensureUniqueName(
+      sanitizeGroupName(config.groupNames.antiCheat, '🛡️ 反作弊', diagnostics),
+      usedNames
+    )
+  }
+
+  return context
 }
 
 function buildGroups(
@@ -314,38 +425,56 @@ function buildGroups(
   context: CompileContext
 ): MihomoProxyGroup[] {
   const groups: MihomoProxyGroup[] = []
-  const providerNames = getProxyProviders(profile)
+  const { providerNames } = context
+  const urlTest = {
+    type: 'url-test',
+    url: GAME_ACCEL_DEFAULT_TEST_URL,
+    lazy: true,
+    interval: GAME_ACCEL_URL_TEST_INTERVAL_SEC,
+    tolerance: GAME_ACCEL_URL_TEST_TOLERANCE_MS
+  }
+  const providerMembers = providerNames.length
+    ? { use: providerNames, 'exclude-filter': GAME_ACCEL_INFO_NODE_FILTER }
+    : {}
 
   for (const region of context.regionGroups) {
     groups.push({
       name: region.name,
-      type: 'url-test',
-      'include-all-proxies': true,
-      ...(providerNames.length ? { use: providerNames } : {}),
-      ...(region.filter ? { filter: region.filter } : {}),
-      url: GAME_ACCEL_DEFAULT_TEST_URL,
-      lazy: true,
-      interval: 0,
-      tolerance: 30
+      ...urlTest,
+      ...(region.proxies.length ? { proxies: region.proxies } : {}),
+      ...providerMembers,
+      ...(providerNames.length && region.filter ? { filter: region.filter } : {})
     })
   }
 
-  const udpProxyNames = (profile.proxies ?? []).filter(isUdpCapable).map((proxy) => proxy.name)
+  if (context.autoGroup) {
+    groups.push({
+      name: context.autoGroup,
+      ...urlTest,
+      ...(context.autoProxies.length ? { proxies: context.autoProxies } : {}),
+      ...providerMembers
+    })
+  }
+
+  const udpProxyNames = gameCandidates(profile.proxies ?? [])
+    .filter(isUdpCapable)
+    .map((proxy) => proxy.name)
   const regionNames = context.regionGroups.map((region) => region.name)
-  const gameProxies = unique([...regionNames, ...udpProxyNames, context.platformUpstream, 'DIRECT'])
-  const hasStaticProxies = (profile.proxies ?? []).length > 0
-  const defaultGameSelected =
-    providerNames.length > 0 && !hasStaticProxies
-      ? context.platformUpstream
-      : (regionNames[0] ?? context.platformUpstream)
+  const gameProxies = unique([
+    ...(context.autoGroup ? [context.autoGroup] : []),
+    ...regionNames,
+    ...udpProxyNames,
+    context.platformUpstream,
+    'DIRECT'
+  ])
 
   groups.push({
     name: context.gameGroup,
     type: 'select',
     proxies: gameProxies,
-    ...(providerNames.length ? { use: providerNames } : {}),
+    ...providerMembers,
     'exclude-type': 'Http',
-    'default-selected': defaultGameSelected
+    'default-selected': context.autoGroup || regionNames[0] || context.platformUpstream
   })
 
   const platformProxies = unique([
@@ -372,6 +501,15 @@ function buildGroups(
     'default-selected': 'DIRECT'
   })
 
+  if (context.antiCheatGroup) {
+    groups.push({
+      name: context.antiCheatGroup,
+      type: 'select',
+      proxies: unique([context.gameGroup, ...context.gamePolicies.values()]),
+      'default-selected': context.gameGroup
+    })
+  }
+
   return groups
 }
 
@@ -391,7 +529,10 @@ function resolveGamePolicy(
     })
     return context.gameGroup
   }
-  if (context.regionGroups.some((region) => region.name === game.policy)) {
+  if (
+    game.policy === context.autoGroup ||
+    context.regionGroups.some((region) => region.name === game.policy)
+  ) {
     return game.policy
   }
   if (context.proxyNames.has(game.policy) || context.proxyGroupNames.has(game.policy)) {
@@ -439,14 +580,8 @@ function buildRules(
     summary.rules.push({ rule, layer, ref })
   }
 
-  const policyCache = new Map<string, string>()
-  const gamePolicy = (game: GameItem): string => {
-    const cached = policyCache.get(game.id)
-    if (cached !== undefined) return cached
-    const policy = resolveGamePolicy(game, context, diagnostics)
-    policyCache.set(game.id, policy)
-    return policy
-  }
+  const gamePolicy = (game: GameItem): string =>
+    context.gamePolicies.get(game.id) ?? context.gameGroup
 
   for (const rule of LAN_RULES) add(rule, 'lan')
 
@@ -566,16 +701,18 @@ function buildRules(
   for (const game of config.games.filter((item) => item.enable)) {
     const policy = gamePolicy(game)
     for (const path of game.match.processPaths) {
-      if (!isValidProcessPath(path)) {
+      if (isValidProcessPath(path)) {
+        add(`PROCESS-PATH,${path},${policy}`, 'game', game.id)
+      } else if (isValidDirectoryPath(path)) {
+        add(`PROCESS-PATH-REGEX,${processPathToRegex(path, platform)},${policy}`, 'game', game.id)
+      } else {
         diagnostics.push({
           level: 'warning',
           code: 'GAME_PATH_INVALID',
           message: 'Invalid game process path',
           params: { game: game.name, path }
         })
-        continue
       }
-      add(`PROCESS-PATH,${path},${policy}`, 'game', game.id)
     }
     for (const name of game.match.processNames) {
       if (!isValidProcessName(name)) {
@@ -590,7 +727,7 @@ function buildRules(
       add(`PROCESS-NAME,${name},${policy}`, 'game', game.id)
     }
     for (const directory of game.match.directories) {
-      if (!isValidProcessPath(directory)) {
+      if (!isValidDirectoryPath(directory)) {
         diagnostics.push({
           level: 'warning',
           code: 'GAME_DIRECTORY_INVALID',
@@ -623,36 +760,26 @@ function buildRules(
     }
   }
 
-  if (config.antiCheat) {
-    const mapping = new Map<string, 'follow' | 'direct'>()
-    for (const entry of context.antiCheatPreset.entries) mapping.set(entry.process, entry.policy)
-    for (const [process, policy] of Object.entries(config.antiCheatPolicy ?? {})) {
-      mapping.set(process, policy)
+  const followTarget = context.antiCheatGroup || context.gameGroup
+  for (const [process, policy] of collectAntiCheat(
+    config,
+    context.enabledPresets,
+    context.antiCheatPreset
+  )) {
+    if (!isValidProcessName(process)) {
+      diagnostics.push({
+        level: 'warning',
+        code: 'ANTI_CHEAT_PROCESS_INVALID',
+        message: 'Invalid anti-cheat process name',
+        params: { process }
+      })
+      continue
     }
-    for (const preset of context.enabledPresets) {
-      for (const entry of preset.antiCheat ?? []) mapping.set(entry.process, entry.policy)
-    }
-    for (const game of config.games.filter((item) => item.enable)) {
-      for (const [process, policy] of Object.entries(game.antiCheat ?? {})) {
-        mapping.set(process, policy)
-      }
-    }
-    for (const [process, policy] of mapping) {
-      if (!isValidProcessName(process)) {
-        diagnostics.push({
-          level: 'warning',
-          code: 'ANTI_CHEAT_PROCESS_INVALID',
-          message: 'Invalid anti-cheat process name',
-          params: { process }
-        })
-        continue
-      }
-      add(
-        `PROCESS-NAME,${process},${policy === 'direct' ? 'DIRECT' : context.gameGroup}`,
-        'antiCheat',
-        process
-      )
-    }
+    add(
+      `PROCESS-NAME,${process},${policy === 'direct' ? 'DIRECT' : followTarget}`,
+      'antiCheat',
+      process
+    )
   }
 
   for (const preset of context.enabledPresets) {
@@ -817,8 +944,11 @@ export function compileGameAccel(input: CompileGameAccelInput): CompileGameAccel
     summary.groupNames = {
       game: context.gameGroup,
       platform: context.platformGroup,
-      download: context.downloadGroup
+      download: context.downloadGroup,
+      auto: context.autoGroup,
+      antiCheat: context.antiCheatGroup
     }
+    summary.gamePolicies = Object.fromEntries(context.gamePolicies)
     summary.groups = groups.map((group) => group.name)
     const rules = buildRules(input.config, context, input.platform, diagnostics, summary)
 

@@ -1,11 +1,17 @@
 import { Button, Card, CardBody, CardFooter } from '@heroui/react'
 import { useSortable } from '@dnd-kit/sortable'
 import { CSS } from '@dnd-kit/utilities'
+import BorderSwitch from '@renderer/components/base/border-switch'
+import { toast } from '@renderer/components/base/toast'
+import { hasAccelTargets } from '@renderer/components/game-accel/helpers'
 import { useAppConfig } from '@renderer/hooks/use-app-config'
-import React from 'react'
+import { useControledMihomoConfig } from '@renderer/hooks/use-controled-mihomo-config'
+import { gameAccelGetState, gameAccelSetEnable } from '@renderer/utils/game-accel-ipc'
+import React, { useEffect } from 'react'
 import { useTranslation } from 'react-i18next'
 import { IoGameController } from 'react-icons/io5'
-import { useLocation } from 'react-router-dom'
+import { useLocation, useNavigate } from 'react-router-dom'
+import useSWR from 'swr'
 import SiderItem from './sider-item'
 
 interface Props {
@@ -19,7 +25,12 @@ const GameCard: React.FC<Props> = (props) => {
   const { iconOnly, expanded } = props
   const { disableAnimations = false } = appConfig || {}
   const location = useLocation()
+  const navigate = useNavigate()
   const match = location.pathname.includes('/game-accel')
+  const { controledMihomoConfig } = useControledMihomoConfig()
+  const { data: state, mutate } = useSWR('gameAccelGetState', gameAccelGetState, {
+    revalidateOnFocus: false
+  })
   const {
     attributes,
     listeners,
@@ -32,6 +43,39 @@ const GameCard: React.FC<Props> = (props) => {
   })
   const transform = tf ? { x: tf.x, y: tf.y, scaleX: 1, scaleY: 1 } : null
 
+  useEffect(() => {
+    return window.electron.ipcRenderer.on('gameAccelUpdated', () => {
+      void mutate()
+    })
+  }, [mutate])
+
+  const configured = state ? hasAccelTargets(state.config) : false
+  const enabled = state?.enable ?? false
+  const tunEnabled = controledMihomoConfig?.tun?.enable === true
+
+  const onChange = async (enable: boolean): Promise<void> => {
+    if (enable && !tunEnabled) {
+      navigate('/game-accel?setup=1')
+      return
+    }
+    try {
+      await gameAccelSetEnable(enable)
+    } catch (error) {
+      toast.error(String(error))
+    } finally {
+      void mutate()
+    }
+  }
+
+  const toggle = configured ? (
+    <BorderSwitch
+      aria-label={t('gameAccel.enable')}
+      isShowBorder={match && enabled}
+      isSelected={enabled}
+      onValueChange={(enable) => void onChange(enable)}
+    />
+  ) : null
+
   if (iconOnly) {
     return (
       <SiderItem
@@ -40,7 +84,9 @@ const GameCard: React.FC<Props> = (props) => {
         route="/game-accel"
         icon={<IoGameController className="text-[20px]" />}
         expanded={expanded}
-      />
+      >
+        {toggle}
+      </SiderItem>
     )
   }
 
@@ -74,6 +120,7 @@ const GameCard: React.FC<Props> = (props) => {
                 className={`${match ? 'text-primary-foreground' : 'text-foreground'} text-[24px] font-bold`}
               />
             </Button>
+            <span data-testid="sider-game-switch">{toggle}</span>
           </div>
         </CardBody>
         <CardFooter className="pt-1">

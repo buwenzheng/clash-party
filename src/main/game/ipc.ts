@@ -23,6 +23,7 @@ import type {
 import { DEFAULT_DELAY_TEST_CONCURRENCY } from '../../shared/appConfig'
 import {
   mihomoChangeProxy,
+  mihomoGroupDelay,
   mihomoGroups,
   mihomoHotReloadConfig,
   mihomoProxyDelay,
@@ -227,10 +228,35 @@ function resolveGroupName(
   return requested === configured ? compiled || requested : requested
 }
 
+async function optimizeViaAutoGroup(
+  gameGroup: string,
+  autoGroup: string
+): Promise<string | undefined> {
+  const groups = await mihomoGroups()
+  const auto = groups.find((item) => item.name === autoGroup)
+  if (!auto || !groups.some((item) => item.name === gameGroup)) return undefined
+  let delays: IMihomoGroupDelay = {}
+  try {
+    delays = await mihomoGroupDelay(autoGroup, auto.testUrl)
+  } catch {
+    return undefined
+  }
+  if (!Object.values(delays).some((delay) => delay > 0)) return undefined
+  // Keep the game group on the auto selector so later re-tests can switch nodes by themselves.
+  await mihomoChangeProxy(gameGroup, autoGroup)
+  const refreshed = (await mihomoGroups()).find((item) => item.name === autoGroup)
+  return refreshed?.now || autoGroup
+}
+
 export async function gameAccelOptimizeGroup(groupName: string): Promise<string | undefined> {
   const state = await getGameAccelState()
   const target = resolveGroupName(state, 'game', groupName)
   if (!target) throw new Error('Group name is required')
+  const autoGroup = state.lastCompile?.groupNames.auto
+  if (autoGroup && target === resolveGroupName(state, 'game')) {
+    const best = await optimizeViaAutoGroup(target, autoGroup)
+    if (best) return best
+  }
   const groups = await mihomoGroups()
   const group = groups.find((item) => item.name === target)
   if (!group) throw new Error('Group not found')
@@ -282,12 +308,18 @@ export async function gameAccelGetConfig(): Promise<GameAccelConfig> {
   return loadGameAccelConfig()
 }
 
+// Read only by the live connection monitor, so changing them never needs a core reload.
+const RUNTIME_ONLY_KEYS = new Set<keyof GameAccelConfig>(['guard', 'session'])
+
 export async function gameAccelPatchConfig(patch: GameAccelConfigPatch): Promise<void> {
   // pendingGlobalRestore is owned by the main process; never let a stale renderer draft erase it.
   const safePatch = { ...patch }
   delete safePatch.pendingGlobalRestore
+  delete safePatch.version
+  const keys = Object.keys(safePatch) as (keyof GameAccelConfig)[]
+  if (!keys.length) return
   await patchGameAccelConfig(safePatch)
-  await mihomoHotReloadConfig()
+  if (keys.some((key) => !RUNTIME_ONLY_KEYS.has(key))) await mihomoHotReloadConfig()
   notifyUpdated()
 }
 

@@ -114,11 +114,13 @@ export interface GameAccelGroupNames {
   game: string
   platform: string
   download: string
+  auto: string
+  antiCheat: string
   regionPrefix: string
 }
 
 export interface GameAccelConfig {
-  version: 1
+  version: 2
   enable: boolean
   mode: GameAccelMode
   downloadViaProxy: boolean
@@ -162,12 +164,20 @@ export interface GeneratedRule {
   ref?: string
 }
 
+export interface GeneratedGroupNames {
+  game: string
+  platform: string
+  download: string
+  /** Empty when the profile has no proxy nodes to test. */
+  auto: string
+  /** Empty when every anti-cheat follower can use the game group directly. */
+  antiCheat: string
+}
+
 export interface GeneratedSummary {
-  groupNames: {
-    game: string
-    platform: string
-    download: string
-  }
+  groupNames: GeneratedGroupNames
+  /** Enabled game id -> resolved outbound (group, node or DIRECT). */
+  gamePolicies: Record<string, string>
   groups: string[]
   rules: GeneratedRule[]
   ruleProviders: string[]
@@ -229,11 +239,13 @@ export interface GuardAlert {
   suggestedAction: 'direct' | 'proxy' | 'downloadMode'
   at: number
   handled?: 'direct' | 'proxy' | 'ignored' | 'auto'
+  /** Auto-direct was saved but the core reload waits until the game session ends. */
+  deferred?: boolean
 }
 
 export interface GameAccelLiveState {
   updatedAt: number
-  currentGame?: { id: string; name: string }
+  currentGame?: { id: string; name: string; node?: string }
   connections: number
   upload: number
   download: number

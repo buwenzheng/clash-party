@@ -1,4 +1,8 @@
-import { createDefaultGameAccelConfig, GAME_ACCEL_CONFIG_VERSION } from './constants'
+import {
+  createDefaultGameAccelConfig,
+  createDefaultGameAccelRegions,
+  GAME_ACCEL_CONFIG_VERSION
+} from './constants'
 import type {
   DirectEntry,
   GameAccelConfig,
@@ -186,6 +190,17 @@ function normalizePendingGlobalRestore(
   return undefined
 }
 
+function migrateRegions(raw: Record<string, unknown>): GameAccelRegion[] {
+  if (!Array.isArray(raw.regions)) return createDefaultGameAccelRegions()
+  const regions = raw.regions
+    .map(normalizeRegion)
+    .filter((region): region is GameAccelRegion => !!region)
+  // v1 shipped without region defaults or a UI to add them, so an empty v1 list was never
+  // a deliberate choice.
+  if (asNumber(raw.version, 0) < 2 && regions.length === 0) return createDefaultGameAccelRegions()
+  return regions
+}
+
 export function migrateGameAccelConfig(value: unknown): GameAccelConfig {
   const base = createDefaultGameAccelConfig()
   const raw = asRecord(value)
@@ -202,12 +217,12 @@ export function migrateGameAccelConfig(value: unknown): GameAccelConfig {
       game: asString(groupNames.game, base.groupNames.game),
       platform: asString(groupNames.platform, base.groupNames.platform),
       download: asString(groupNames.download, base.groupNames.download),
+      auto: asString(groupNames.auto, base.groupNames.auto),
+      antiCheat: asString(groupNames.antiCheat, base.groupNames.antiCheat),
       regionPrefix: asString(groupNames.regionPrefix, base.groupNames.regionPrefix)
     },
     ...(typeof raw.platformUpstream === 'string' ? { platformUpstream: raw.platformUpstream } : {}),
-    regions: Array.isArray(raw.regions)
-      ? raw.regions.map(normalizeRegion).filter((region): region is GameAccelRegion => !!region)
-      : [],
+    regions: migrateRegions(raw),
     platforms: Object.fromEntries(
       Object.entries(asRecord(raw.platforms)).map(([id, setting]) => [
         id,

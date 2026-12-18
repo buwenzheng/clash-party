@@ -16,6 +16,12 @@ export function directoryToProcessPathRegex(dir: string, platform: string): stri
   return platform === 'linux' ? `^${escaped}` : `(?i)^${escaped}`
 }
 
+/** Exact-match regex for executable paths that PROCESS-PATH cannot express (commas). */
+export function processPathToRegex(value: string, platform: string): string {
+  const escaped = escapeRegex(value.trim()).replace(/,/g, '\\x2C')
+  return platform === 'linux' ? `^${escaped}$` : `(?i)^${escaped}$`
+}
+
 export function isValidDomain(value: string): boolean {
   const normalized = value.trim().toLowerCase().replace(/\.$/, '')
   if (!normalized || normalized.length > 253) return false
@@ -61,6 +67,35 @@ export function isValidProcessName(value: string): boolean {
 
 export function isValidProcessPath(value: string): boolean {
   return value.trim().length > 0 && value.length <= 4096 && !/[\r\n,]/.test(value)
+}
+
+/** Directories become PROCESS-PATH-REGEX values, which encode commas themselves. */
+export function isValidDirectoryPath(value: string): boolean {
+  return value.trim().length > 0 && value.length <= 4096 && !/[\r\n]/.test(value)
+}
+
+/**
+ * Tests a mihomo group filter against a name. mihomo splits filters on backticks and
+ * accepts a leading (?i); JavaScript needs both handled explicitly.
+ * Returns undefined when any pattern is not a valid regular expression.
+ */
+export function matchesGroupFilter(filter: string, name: string): boolean | undefined {
+  const patterns = filter
+    .split('`')
+    .map((item) => item.trim())
+    .filter(Boolean)
+  if (!patterns.length) return true
+  let matched = false
+  for (const pattern of patterns) {
+    let regex: RegExp
+    try {
+      regex = new RegExp(pattern.replace(/^\(\?i\)/, ''), 'i')
+    } catch {
+      return undefined
+    }
+    if (regex.test(name)) matched = true
+  }
+  return matched
 }
 
 export function isValidGroupName(value: string): boolean {

@@ -5,6 +5,7 @@ import {
   BATTLENET_PRESET,
   EA_PRESET,
   GOG_PRESET,
+  RIOT_PRESET,
   UBISOFT_PRESET,
   XBOX_PRESET
 } from './other-platforms'
@@ -17,6 +18,7 @@ const BUILTIN_PRESETS: Record<string, PlatformPreset> = {
   ubisoft: UBISOFT_PRESET,
   ea: EA_PRESET,
   battlenet: BATTLENET_PRESET,
+  riot: RIOT_PRESET,
   xbox: XBOX_PRESET
 }
 

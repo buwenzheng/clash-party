@@ -10,6 +10,7 @@ import { atomicWriteFile } from '../utils/safeFile'
 import { createLogger } from '../utils/logger'
 import { gameAccelCachePath } from './store'
 import { isMacGameCategory } from './mac-category'
+import { parseGogInfo, parseUninstallEntries, pickPrimaryExecutable } from './scan-parsers'
 
 const execFileAsync = promisify(execFile)
 
@@ -299,17 +300,75 @@ async function scanKnownFolders(): Promise<GameCandidate[]> {
     for (const entry of entries) {
       if (!entry.isDirectory()) continue
       const directory = path.join(root, entry.name)
+      const gog = source === 'gog' ? await readGogInfo(directory) : {}
       candidates.push({
         source,
         sourceId: entry.name,
-        name: entry.name,
+        name: gog.name ?? entry.name,
         directory,
-        executables: [],
+        executables: gog.executable ? [gog.executable] : [],
         added: false
       })
     }
   }
   return candidates
+}
+
+async function readGogInfo(directory: string): Promise<{ name?: string; executable?: string }> {
+  const files = await readdir(directory).catch(() => [])
+  const info = files.find((file) => /^goggame-\d+\.info$/i.test(file))
+  if (!info) return {}
+  const content = await readFile(path.join(directory, info), 'utf8').catch(() => '')
+  return parseGogInfo(content, directory)
+}
+
+const UNINSTALL_SCRIPT = [
+  '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8',
+  "$paths = 'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*'," +
+    "'HKLM:\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*'," +
+    "'HKCU:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*'",
+  'Get-ItemProperty -Path $paths -ErrorAction SilentlyContinue |',
+  'Where-Object { $_.InstallLocation -and $_.Publisher -and $_.DisplayName } |',
+  'Select-Object DisplayName, Publisher, InstallLocation, DisplayIcon, PSChildName |',
+  'ConvertTo-Json -Compress'
+].join('\n')
+
+async function scanWindowsUninstall(): Promise<GameCandidate[]> {
+  if (process.platform !== 'win32') return []
+  try {
+    const { stdout } = await execFileAsync(
+      'powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', UNINSTALL_SCRIPT],
+      { timeout: 15000, maxBuffer: 8 * 1024 * 1024, windowsHide: true, encoding: 'utf8' }
+    )
+    const candidates: GameCandidate[] = []
+    for (const candidate of parseUninstallEntries(String(stdout).trim())) {
+      const directory = path.resolve(candidate.directory)
+      if (await isDirectory(directory)) candidates.push({ ...candidate, directory })
+    }
+    return candidates
+  } catch (error) {
+    logger.warn('Registry game scan failed', error)
+    return []
+  }
+}
+
+async function attachPrimaryExecutable(candidate: GameCandidate): Promise<GameCandidate> {
+  if (process.platform !== 'win32' || candidate.executables.length) return candidate
+  const entries = await readdir(candidate.directory, { withFileTypes: true }).catch(() => [])
+  const files = await Promise.all(
+    entries
+      .filter((entry) => entry.isFile() && /\.exe$/i.test(entry.name))
+      .map(async (entry) => ({
+        name: entry.name,
+        size:
+          (await stat(path.join(candidate.directory, entry.name)).catch(() => undefined))?.size ?? 0
+      }))
+  )
+  const primary = pickPrimaryExecutable(files)
+  return primary
+    ? { ...candidate, executables: [path.join(candidate.directory, primary)] }
+    : candidate
 }
 
 export async function saveGameScanCache(candidates: GameCandidate[]): Promise<void> {
@@ -322,12 +381,16 @@ export async function saveGameScanCache(candidates: GameCandidate[]): Promise<vo
 }
 
 export async function scanGameCandidates(): Promise<GameCandidate[]> {
-  const candidates = dedupe([
-    ...(await scanSteam()),
-    ...(await scanEpic()),
-    ...(await scanKnownFolders()),
-    ...(await scanMacApps())
+  const [steam, epic, known, registry, mac] = await Promise.all([
+    scanSteam(),
+    scanEpic(),
+    scanKnownFolders(),
+    scanWindowsUninstall(),
+    scanMacApps()
   ])
+  const candidates = await Promise.all(
+    dedupe([...steam, ...epic, ...known, ...registry, ...mac]).map(attachPrimaryExecutable)
+  )
   logger.info(`Game scan finished, candidates=${candidates.length}`)
   return candidates
 }

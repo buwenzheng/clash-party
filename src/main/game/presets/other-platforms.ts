@@ -105,6 +105,39 @@ export const BATTLENET_PRESET: PlatformPreset = {
   tips: ['Battle.net 商店与战网服务走代理，游戏下载默认直连。']
 }
 
+export const RIOT_PRESET: PlatformPreset = {
+  id: 'riot',
+  name: 'Riot Games',
+  version: '0.3.0',
+  source: 'builtin',
+  download: {
+    domainSuffix: ['dyn.riotcdn.net']
+  },
+  platform: {
+    geosite: ['riot'],
+    domainSuffix: [
+      'riotgames.com',
+      'riotcdn.net',
+      'leagueoflegends.com',
+      'playvalorant.com',
+      'pvp.net'
+    ]
+  },
+  clientProcesses: [
+    'RiotClientServices.exe',
+    'Riot Client.exe',
+    'RiotClientUx.exe',
+    'RiotClientUxRender.exe',
+    'LeagueClient.exe',
+    'LeagueClientUx.exe'
+  ],
+  antiCheat: [{ process: 'vgc.exe', policy: 'direct' }],
+  tips: [
+    '英雄联盟国际服与无畏契约的补丁下载默认直连，客户端与商店走代理。',
+    '英雄联盟国服由腾讯运营，服务器在国内，不需要加入加速列表。'
+  ]
+}
+
 export const XBOX_PRESET: PlatformPreset = {
   id: 'xbox',
   name: 'Xbox',

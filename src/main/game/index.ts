@@ -9,7 +9,7 @@ import type {
   GeneratedSummary
 } from '../../shared/game/types'
 import { compileGameAccel } from './compiler'
-import { restorePendingGlobal, setGeneratedGroupNames, setGeneratedRules } from './live'
+import { restorePendingGlobal, setGeneratedSummary } from './live'
 import { getAntiCheatPreset, listBuiltinPresets } from './presets'
 import { loadGameAccelConfig } from './store'
 
@@ -48,8 +48,7 @@ export async function applyGameAccel(profile: IMihomoConfig): Promise<IMihomoCon
     if (!config.enable) {
       lastSummary = undefined
       lastDiagnostics = []
-      setGeneratedGroupNames(undefined)
-      setGeneratedRules(undefined)
+      setGeneratedSummary(undefined)
       return profile
     }
     const result = compileGameAccel({
@@ -61,8 +60,7 @@ export async function applyGameAccel(profile: IMihomoConfig): Promise<IMihomoCon
     })
     lastSummary = result.summary
     lastDiagnostics = result.diagnostics
-    setGeneratedGroupNames(result.summary.groupNames.game ? result.summary.groupNames : undefined)
-    setGeneratedRules(result.summary.rules)
+    setGeneratedSummary(result.summary)
     return result.profile
   } catch (error) {
     logger.warn('Failed to apply game acceleration', error)
@@ -93,7 +91,13 @@ function stripGeneratedGroups(profile: IMihomoConfig, config: GameAccelConfig): 
   const names = new Set(
     summaryGroups.length
       ? summaryGroups
-      : [config.groupNames.game, config.groupNames.platform, config.groupNames.download]
+      : [
+          config.groupNames.game,
+          config.groupNames.platform,
+          config.groupNames.download,
+          config.groupNames.auto,
+          config.groupNames.antiCheat
+        ]
   )
   const next = structuredClone(profile) as unknown as Record<string, unknown>
   const groups = Array.isArray(next['proxy-groups'])
@@ -142,11 +146,24 @@ export async function runGameAccelDiagnose(): Promise<GameAccelDiagnostic[]> {
   const profile = await getRuntimeConfig()
   if (!profile) return diagnostics
 
+  const hasTargets =
+    state.config.games.some((game) => game.enable) ||
+    Object.values(state.config.platforms).some((platform) => platform.enable)
+  if (!hasTargets) {
+    diagnostics.push({
+      level: 'warning',
+      code: 'NOTHING_TO_ACCELERATE',
+      message: 'No game or platform is enabled.',
+      fix: 'scan-games'
+    })
+  }
+
   if (profile.tun?.enable !== true) {
     diagnostics.push({
       level: 'warning',
       code: 'TUN_DISABLED',
-      message: 'TUN is disabled; game traffic may not be captured.'
+      message: 'TUN is disabled; game traffic may not be captured.',
+      fix: 'enable-tun'
     })
   } else {
     try {
@@ -167,7 +184,8 @@ export async function runGameAccelDiagnose(): Promise<GameAccelDiagnostic[]> {
     diagnostics.push({
       level: 'warning',
       code: 'PROCESS_MODE_OFF',
-      message: 'find-process-mode is off; process matching may fail.'
+      message: 'find-process-mode is off; process matching may fail.',
+      fix: 'reapply'
     })
   }
   const providerCount = Object.keys(
@@ -177,7 +195,8 @@ export async function runGameAccelDiagnose(): Promise<GameAccelDiagnostic[]> {
     diagnostics.push({
       level: 'error',
       code: 'NO_PROXIES',
-      message: 'No proxy nodes are available.'
+      message: 'No proxy nodes are available.',
+      fix: 'import-profile'
     })
   }
 
@@ -195,7 +214,8 @@ export async function runGameAccelDiagnose(): Promise<GameAccelDiagnostic[]> {
         level: 'error',
         code: 'GAME_GROUP_MISSING',
         message: 'The generated game strategy group is missing.',
-        params: { name }
+        params: { name },
+        fix: 'reapply'
       })
     }
   }

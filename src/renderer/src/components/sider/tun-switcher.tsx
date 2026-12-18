@@ -4,6 +4,11 @@ import BorderSwitch from '@renderer/components/base/border-switch'
 import { TbDeviceIpadHorizontalBolt } from 'react-icons/tb'
 import { useLocation } from 'react-router-dom'
 import { updateTrayIconImmediate } from '@renderer/utils/ipc'
+import {
+  ensureTunPermission,
+  notifyTunChanged,
+  refreshAutoRunAfterTunEnabled
+} from '@renderer/utils/tun'
 import { useSortable } from '@dnd-kit/sortable'
 import { CSS } from '@dnd-kit/utilities'
 import React from 'react'
@@ -41,67 +46,18 @@ const TunSwitcher: React.FC<Props> = (props) => {
   const onChange = async (enable: boolean): Promise<void> => {
     updateTrayIconImmediate(sysProxyEnabled, enable)
     if (enable) {
-      try {
-        // 检查内核权限
-        const hasPermissions = await window.electron.ipcRenderer.invoke(
-          'checkMihomoCorePermissions'
-        )
-
-        if (!hasPermissions) {
-          if (window.electron.process.platform === 'win32') {
-            const confirmed = await window.electron.ipcRenderer.invoke('showTunPermissionDialog')
-            if (confirmed) {
-              try {
-                const notification = new Notification(t('tun.permissions.restarting'))
-                await window.electron.ipcRenderer.invoke('restartAsAdmin')
-                notification.close()
-                return
-              } catch (error) {
-                console.error('Failed to restart as admin:', error)
-                await window.electron.ipcRenderer.invoke(
-                  'showErrorDialog',
-                  t('tun.permissions.failed'),
-                  String(error)
-                )
-                updateTrayIconImmediate(sysProxyEnabled, false)
-                return
-              }
-            } else {
-              updateTrayIconImmediate(sysProxyEnabled, false)
-              return
-            }
-          } else {
-            // macOS/Linux下尝试自动获取权限
-            try {
-              await window.electron.ipcRenderer.invoke('requestTunPermissions')
-            } catch (error) {
-              console.warn('Permission grant failed:', error)
-              await window.electron.ipcRenderer.invoke(
-                'showErrorDialog',
-                t('tun.permissions.failed'),
-                String(error)
-              )
-              updateTrayIconImmediate(sysProxyEnabled, false)
-              return
-            }
-          }
-        }
-      } catch (error) {
-        console.warn('Permission check failed:', error)
+      const permission = await ensureTunPermission(t)
+      if (permission === 'restarting') return
+      if (permission === 'denied') {
+        updateTrayIconImmediate(sysProxyEnabled, false)
+        return
       }
-
       await patchControledMihomoConfig({ tun: { enable }, dns: { enable: true } })
-      if (enable) {
-        const autoRunEnabled = await window.electron.ipcRenderer.invoke('checkAutoRun')
-        if (autoRunEnabled) {
-          await window.electron.ipcRenderer.invoke('enableAutoRun')
-        }
-      }
+      await refreshAutoRunAfterTunEnabled()
     } else {
       await patchControledMihomoConfig({ tun: { enable } })
     }
-    window.electron.ipcRenderer.send('updateFloatingWindow')
-    window.electron.ipcRenderer.send('updateTrayMenu')
+    notifyTunChanged()
   }
 
   if (iconOnly) {

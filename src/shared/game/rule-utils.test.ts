@@ -3,15 +3,19 @@ import {
   directoryToProcessPathRegex,
   formatRule,
   isValidCidr,
+  isValidDirectoryPath,
   isValidDomain,
   isValidGroupName,
   isValidProcessName,
   isValidProcessPath,
   joinRuleList,
+  matchesGroupFilter,
   normalizeCidr,
   normalizeDomain,
+  processPathToRegex,
   uniqueRules
 } from './rule-utils'
+import { DEFAULT_GAME_ACCEL_REGIONS } from './constants'
 
 describe('directoryToProcessPathRegex', () => {
   it('escapes Windows paths and appends a separator', () => {
@@ -82,6 +86,45 @@ describe('process and group validation', () => {
     expect(isValidProcessPath('C:\\Games\\a,b.exe')).toBe(false)
     expect(isValidGroupName('🎮 游戏加速')).toBe(true)
     expect(isValidGroupName('a,b')).toBe(false)
+  })
+
+  it('allows commas in directories but not newlines', () => {
+    expect(isValidDirectoryPath('D:\\Games\\Foo, Bar')).toBe(true)
+    expect(isValidDirectoryPath('D:\\Games\nX')).toBe(false)
+    expect(isValidDirectoryPath('  ')).toBe(false)
+  })
+})
+
+describe('processPathToRegex', () => {
+  it('anchors the full path and encodes commas', () => {
+    expect(processPathToRegex('C:\\A, B\\g.exe', 'win32')).toBe('(?i)^C:\\\\A\\x2C B\\\\g\\.exe$')
+    expect(processPathToRegex('/opt/a,b/g', 'linux')).toBe('^/opt/a\\x2Cb/g$')
+  })
+})
+
+describe('matchesGroupFilter', () => {
+  const region = (name: string): string =>
+    DEFAULT_GAME_ACCEL_REGIONS.find((item) => item.name === name)?.filter ?? ''
+
+  it('handles the mihomo (?i) prefix and backtick-separated patterns', () => {
+    expect(matchesGroupFilter('(?i)hk', 'HK-01')).toBe(true)
+    expect(matchesGroupFilter('日本`jp', 'JP 02')).toBe(true)
+    expect(matchesGroupFilter('日本`jp', '香港')).toBe(false)
+    expect(matchesGroupFilter('[', 'x')).toBeUndefined()
+    expect(matchesGroupFilter('', 'anything')).toBe(true)
+  })
+
+  it('matches common node names with the default regions without false positives', () => {
+    expect(matchesGroupFilter(region('香港'), '🇭🇰 香港 01')).toBe(true)
+    expect(matchesGroupFilter(region('香港'), 'HK-IEPL-02')).toBe(true)
+    expect(matchesGroupFilter(region('美国'), 'US 01')).toBe(true)
+    expect(matchesGroupFilter(region('美国'), '美国 洛杉矶')).toBe(true)
+    expect(matchesGroupFilter(region('美国'), 'Russia 01')).toBe(false)
+    expect(matchesGroupFilter(region('美国'), 'Australia 01')).toBe(false)
+    expect(matchesGroupFilter(region('日本'), 'Tokyo-03')).toBe(true)
+    expect(matchesGroupFilter(region('新加坡'), 'SG|Premium')).toBe(true)
+    expect(matchesGroupFilter(region('韩国'), 'Korea Seoul')).toBe(true)
+    expect(matchesGroupFilter(region('台湾'), 'TW 1')).toBe(true)
   })
 })
 
